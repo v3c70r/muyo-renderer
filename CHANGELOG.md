@@ -26,7 +26,7 @@ when such a change lands, and the renderer's own changes.
 
 ### Changed
 
-- **`helloVulkan` split into per-pass files and a render pipeline.** The four graph nodes
+- **`helloVulkan` split into per-pass files and a render pipeline** (#27). The four graph nodes
   (GBUFFER, LIGHTING, UI, Final) moved out of `src/app/helloVulkan.cpp` into `src/app/Passes/`,
   one file each; `src/app/RenderPipeline.{h,cpp}` assembles them — the graph-only scene buffers,
   the imports, the pass registration and the dependency edges — and the app keeps the
