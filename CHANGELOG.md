@@ -24,6 +24,17 @@ when such a change lands, and the renderer's own changes.
   on the same `imgui.h` assertion the app died on.
 - **This changelog**, seeded by the 2026-11-26 post-split sync audit.
 
+### Changed
+
+- **`helloVulkan` split into per-pass files and a render pipeline** (#27). The four graph nodes
+  (GBUFFER, LIGHTING, UI, Final) moved out of `src/app/helloVulkan.cpp` into `src/app/Passes/`,
+  one file each; `src/app/RenderPipeline.{h,cpp}` assembles them — the graph-only scene buffers,
+  the imports, the pass registration and the dependency edges — and the app keeps the
+  window/device/scene/camera/overlay shell and the frame loop. `src/app/GraphResourceNames.h`
+  holds the shared resource handles and node names so the split files cannot drift on a spelling.
+  Behaviour-neutral: the declarations, shaders, pipeline state, push blocks and error messages
+  are unchanged, and the headless suite still declares its own equivalents.
+
 ### Removed
 
 - **The legacy descriptor-set/pool scaffolding** (#24). `DescriptorManager` (220 + 555 lines),

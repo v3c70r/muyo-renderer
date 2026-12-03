@@ -1,6 +1,6 @@
 // Headless coverage for the #20 GBUFFER and direct OPAQUE_LIGHTING graph nodes.
 //
-// The app's node declarations live in src/app/helloVulkan.cpp; these tests declare the same shaders,
+// The app's node declarations live in src/app/Passes/; these tests declare the same shaders,
 // resources and pipeline state, so they exercise the heap shaders end to end without a window. The
 // shared push struct is src/app/ScenePushData.h, which static_asserts the shader's offsets.
 //

@@ -343,7 +343,15 @@ if (MUYO_RENDERER_TOP_LEVEL)
 
     # One app. `helloVulkanRG` was folded into it: the graph path was already this app's frame loop, and
     # the trace page it uniquely had is now registered with the debug overlay (#318).
-    add_executable(helloVulkan src/app/helloVulkan.cpp)
+    # helloVulkan.cpp is the app shell (window, device, scene, camera, frame loop); the graph's passes
+    # live in src/app/Passes/, one file each, and RenderPipeline assembles them into the graph.
+    add_executable(helloVulkan
+        src/app/helloVulkan.cpp
+        src/app/RenderPipeline.cpp
+        src/app/Passes/GBufferPass.cpp
+        src/app/Passes/LightingPass.cpp
+        src/app/Passes/UIPass.cpp
+        src/app/Passes/FinalPass.cpp)
     target_link_libraries(helloVulkan PRIVATE muyo_renderer)
     muyo_renderer_enable_deprecation_errors(helloVulkan)
     add_dependencies(helloVulkan Shaders)
