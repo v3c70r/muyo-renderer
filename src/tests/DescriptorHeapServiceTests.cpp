@@ -21,7 +21,7 @@ namespace
 std::unique_ptr<Muyo::DescriptorHeapService> CreateService()
 {
     auto service = std::make_unique<Muyo::DescriptorHeapService>();
-    service->Initialize(Muyo::GetRenderDevice());
+    service->Initialize(Muyo::GetRendererDevice());
     return service;
 }
 
@@ -49,22 +49,22 @@ struct AddressBuffer
 AddressBuffer CreateAddressBuffer()
 {
     AddressBuffer result;
-    Muyo::GetMemoryAllocator()->AllocateBuffer(
+    Muyo::GetRendererMemoryAllocator()->AllocateBuffer(
         16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU,
         result.buffer, result.allocation);
-    result.address = Muyo::GetRenderDevice()->GetBufferDeviceAddress(result.buffer);
+    result.address = Muyo::GetRendererDevice()->GetBufferDeviceAddress(result.buffer);
     return result;
 }
 
 void DestroyAddressBuffer(AddressBuffer& buffer)
 {
-    Muyo::GetMemoryAllocator()->FreeBuffer(buffer.buffer, buffer.allocation);
+    Muyo::GetRendererMemoryAllocator()->FreeBuffer(buffer.buffer, buffer.allocation);
 }
 }  // namespace
 
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "DescriptorHeapService: sampler cache and YCbCr rejection", "[DescriptorHeap]")
 {
-    Muyo::VkRenderDevice* device = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice* device = Muyo::GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B1a records the row as a gap, not a pass");
@@ -114,7 +114,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "DescriptorHeapService: sampler cache an
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
                  "DescriptorHeapService: static slots retire and generations reject stale handles", "[DescriptorHeap]")
 {
-    Muyo::VkRenderDevice* device = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice* device = Muyo::GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B1a records the row as a gap, not a pass");
@@ -136,7 +136,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "DescriptorHeapService: per-execution rings are separate and reset by slot",
                  "[DescriptorHeap]")
 {
-    Muyo::VkRenderDevice* device = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice* device = Muyo::GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B1a records the row as a gap, not a pass");
@@ -165,7 +165,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "DescriptorHeapService: per-execution ri
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "DescriptorHeapService: AS direct decision follows the queried descriptor size",
                  "[DescriptorHeap]")
 {
-    Muyo::VkRenderDevice* device = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice* device = Muyo::GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B1a records the row as a gap, not a pass");
@@ -181,7 +181,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "DescriptorHeapService: AS direct decisi
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "DescriptorHeapService: re-initialize clears stale free-list and ring state",
                  "[DescriptorHeap]")
 {
-    Muyo::VkRenderDevice* device = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice* device = Muyo::GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B1a records the row as a gap, not a pass");

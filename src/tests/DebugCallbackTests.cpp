@@ -32,7 +32,7 @@ constexpr const char* sCaseName =
 void ProvokeValidationError()
 {
     VkFence bogusFence = reinterpret_cast<VkFence>(static_cast<uintptr_t>(0x1234));
-    vkWaitForFences(Muyo::GetRenderDevice()->GetDevice(), 1, &bogusFence, VK_TRUE, 0);
+    vkWaitForFences(Muyo::GetRendererDevice()->GetDevice(), 1, &bogusFence, VK_TRUE, 0);
 }
 }  // namespace
 

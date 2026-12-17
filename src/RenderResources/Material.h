@@ -7,6 +7,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "RenderDeviceHandles.h"
 #include "SharedStructures.h"
 #include "Texture.h"
 #include "UniformBuffer.h"
@@ -38,7 +39,7 @@ public:
     explicit Material(uint32_t nMaterialIndex) : m_nMaterialIndex(nMaterialIndex) {}
     VkDeviceAddress GetPBRMaterialDeviceAdd() const
     {
-        return GetRenderDevice()->GetBufferDeviceAddress(m_materialParameters.m_pFactors->buffer());
+        return GetRendererDevice()->GetBufferDeviceAddress(m_materialParameters.m_pFactors->buffer());
     }
 
     Material& LoadTexture(TextureType type, const std::string& path, const std::string& name);

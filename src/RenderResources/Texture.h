@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "RenderDeviceHandles.h"
 #include "RenderResource.h"
 #include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
@@ -120,7 +121,7 @@ public:
         barrier.srcStageMask = sourceStage;
         barrier.dstStageMask = destinationStage;
 
-        GetRenderDevice()->ExecuteImmediateCommand(
+        GetRendererDevice()->ExecuteImmediateCommand(
             [&](VkCommandBuffer commandBuffer)
             {
                 VkDependencyInfo dependencyInfo = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
@@ -144,7 +145,7 @@ private:
         region.imageOffset = {0, 0, 0};
         region.imageExtent = {width, height, 1};
 
-        GetRenderDevice()->ExecuteImmediateCommand(
+        GetRendererDevice()->ExecuteImmediateCommand(
             [&](VkCommandBuffer commandBuffer) {
                 vkCmdCopyBufferToImage(commandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
             });
@@ -192,7 +193,7 @@ private:
         samplerInfo.minLod = 0.0f;
         samplerInfo.maxLod = 0.0f;
 
-        VK_ASSERT(vkCreateSampler(GetRenderDevice()->GetDevice(), &samplerInfo, nullptr, &m_textureSampler));
+        VK_ASSERT(vkCreateSampler(GetRendererDevice()->GetDevice(), &samplerInfo, nullptr, &m_textureSampler));
     }
 
     VkSampler m_textureSampler;

@@ -77,7 +77,7 @@ std::vector<Rgba> ReadColor(const IGraphImage* pImage, VkImageLayout currentLayo
 {
     const size_t pixelCount = static_cast<size_t>(kExtent) * kExtent;
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, pixelCount * 8);
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -117,7 +117,7 @@ std::vector<float> ReadDepth(const IGraphImage* pImage)
 {
     const size_t pixelCount = static_cast<size_t>(kExtent) * kExtent;
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, pixelCount * 4);
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -191,7 +191,7 @@ std::unique_ptr<GBufferHarness> MakeHarness(bool bAddLighting, RenderGraph::IGra
 {
     auto pHarness = std::make_unique<GBufferHarness>();
     GBufferHarness& harness = *pHarness;
-    harness.heap.Initialize(GetRenderDevice());
+    harness.heap.Initialize(GetRendererDevice());
 
     // One sampler for every material texture, matching the legacy SAMPLER_1_MIPS state.
     VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -295,7 +295,7 @@ std::unique_ptr<GBufferHarness> MakeHarness(bool bAddLighting, RenderGraph::IGra
 
     harness.builder = std::make_unique<RenderGraphBuilder>(
         RenderGraphServices{
-            .device = GetRenderDevice(), .resourceAllocator = &allocator, .descriptorHeap = &harness.heap},
+            .device = GetRendererDevice(), .resourceAllocator = &allocator, .descriptorHeap = &harness.heap},
         1);
     RenderGraphBuilder& builder = *harness.builder;
 
@@ -548,7 +548,7 @@ std::unique_ptr<GBufferHarness> MakeHarness(bool bAddLighting, RenderGraph::IGra
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: GBUFFER node writes the four targets and depth",
                  "[RenderGraphBuilder][DescriptorHeap]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the GBUFFER node is heap-only");
     }
@@ -661,7 +661,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: GBUFFER node writes the f
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: direct OPAQUE_LIGHTING is direct only",
                  "[RenderGraphBuilder][DescriptorHeap]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the LIGHTING node is heap-only");
     }

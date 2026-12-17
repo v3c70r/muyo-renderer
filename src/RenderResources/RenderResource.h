@@ -6,6 +6,7 @@
 #include <cassert>
 
 #include "Debug.h"
+#include "RenderDeviceHandles.h"
 #include "RenderGraph/RenderGraphResources.h"
 #include "VkExtFuncsLoader.h"
 #include "VkMemoryAllocator.h"
@@ -13,6 +14,44 @@
 
 namespace Muyo
 {
+/// Maps a VMA memory usage to the graph's own vocabulary.
+///
+/// Muyo #293 removed `VmaMemoryUsage` from the graph's public interface. The renderer's resource classes
+/// still allocate through `VkMemoryAllocator`, which takes VMA's enum, but an imported buffer reports its
+/// usage to the graph through `IGraphBuffer::GetMemoryUsage()`, which now speaks `GraphMemoryUsage`. The
+/// mapping is one-to-one and matches `VkGraphResourceAllocator`'s own table.
+/// @param usage VMA memory usage the buffer was allocated with.
+/// @return The matching graph memory usage.
+inline RenderGraph::GraphMemoryUsage ToGraphMemoryUsage(VmaMemoryUsage usage)
+{
+    switch (usage)
+    {
+        case VMA_MEMORY_USAGE_UNKNOWN:
+            return RenderGraph::GraphMemoryUsage::Unknown;
+        case VMA_MEMORY_USAGE_GPU_ONLY:
+            return RenderGraph::GraphMemoryUsage::GpuOnly;
+        case VMA_MEMORY_USAGE_CPU_ONLY:
+            return RenderGraph::GraphMemoryUsage::CpuOnly;
+        case VMA_MEMORY_USAGE_CPU_TO_GPU:
+            return RenderGraph::GraphMemoryUsage::CpuToGpu;
+        case VMA_MEMORY_USAGE_GPU_TO_CPU:
+            return RenderGraph::GraphMemoryUsage::GpuToCpu;
+        case VMA_MEMORY_USAGE_CPU_COPY:
+            return RenderGraph::GraphMemoryUsage::CpuCopy;
+        case VMA_MEMORY_USAGE_GPU_LAZILY_ALLOCATED:
+            return RenderGraph::GraphMemoryUsage::GpuLazilyAllocated;
+        case VMA_MEMORY_USAGE_AUTO:
+            return RenderGraph::GraphMemoryUsage::Auto;
+        case VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE:
+            return RenderGraph::GraphMemoryUsage::AutoPreferDevice;
+        case VMA_MEMORY_USAGE_AUTO_PREFER_HOST:
+            return RenderGraph::GraphMemoryUsage::AutoPreferHost;
+        default:
+            break;
+    }
+    return RenderGraph::GraphMemoryUsage::Unknown;
+}
+
 class IRenderResource
 {
 public:
@@ -33,13 +72,14 @@ public:
     const VkImageViewCreateInfo& GetImageViewCreateInfo() const override { return m_imageViewInfo; }
     virtual ~ImageResource()
     {
-        vkDestroyImageView(GetRenderDevice()->GetDevice(), m_view, nullptr);
-        GetMemoryAllocator()->FreeImage(m_image, m_allocation);
+        vkDestroyImageView(GetRendererDevice()->GetDevice(), m_view, nullptr);
+        GetRendererMemoryAllocator()->FreeImage(m_image, m_allocation);
     }
     virtual VkObjectType GetVkObjectType() const override { return VK_OBJECT_TYPE_IMAGE; }
     virtual void SetDebugName(const std::string& sName) const override
     {
-        setDebugUtilsObjectName(reinterpret_cast<uint64_t>(m_image), GetVkObjectType(), sName.c_str());
+        setDebugUtilsObjectName(GetRendererDevice()->GetDevice(), GetRendererDevice()->GetInstance(),
+                                reinterpret_cast<uint64_t>(m_image), GetVkObjectType(), sName.c_str());
     }
     VkFormat GetImageFormat() const override { return m_imageInfo.format; }
     /// @return The image's extent, for a consumer that must know the render area (an imported render
@@ -56,7 +96,7 @@ public:
 protected:
     void CreateImageInternal(const VmaMemoryUsage& memoryUsage)
     {
-        GetMemoryAllocator()->AllocateImage(&m_imageInfo, memoryUsage, m_image, m_allocation);
+        GetRendererMemoryAllocator()->AllocateImage(&m_imageInfo, memoryUsage, m_image, m_allocation);
     }
 
     void CreateImageViewInternal()
@@ -65,7 +105,7 @@ protected:
         m_imageViewInfo.image = m_image;
         m_imageViewInfo.format = m_imageInfo.format;
 
-        VK_ASSERT(vkCreateImageView(GetRenderDevice()->GetDevice(), &m_imageViewInfo, nullptr, &m_view));
+        VK_ASSERT(vkCreateImageView(GetRendererDevice()->GetDevice(), &m_imageViewInfo, nullptr, &m_view));
     }
 
     static void TransitionImageLayout(VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
@@ -121,12 +161,13 @@ public:
         AllocateOwnedBuffer(sizeInByte);
     }
     virtual VkBuffer buffer() const override { return m_buffer; }
-    virtual ~BufferResource() { GetMemoryAllocator()->FreeBuffer(m_buffer, m_allocation); }
+    virtual ~BufferResource() { GetRendererMemoryAllocator()->FreeBuffer(m_buffer, m_allocation); }
     virtual VkObjectType GetVkObjectType() const override { return VK_OBJECT_TYPE_BUFFER; }
 
     virtual void SetDebugName(const std::string& sName) const override
     {
-        setDebugUtilsObjectName(reinterpret_cast<uint64_t>(m_buffer), GetVkObjectType(), sName.c_str());
+        setDebugUtilsObjectName(GetRendererDevice()->GetDevice(), GetRendererDevice()->GetInstance(),
+                                reinterpret_cast<uint64_t>(m_buffer), GetVkObjectType(), sName.c_str());
     }
     /// Upload content into this buffer, allocating or reallocating storage if the base class owns it.
     ///
@@ -147,7 +188,7 @@ public:
             const size_t nNewCapacity = RoundUpCapacity(std::max(size, static_cast<size_t>(m_nCapacity) * 2));
             if (m_buffer != VK_NULL_HANDLE)
             {
-                GetMemoryAllocator()->FreeBuffer(m_buffer, m_allocation);
+                GetRendererMemoryAllocator()->FreeBuffer(m_buffer, m_allocation);
                 m_buffer = VK_NULL_HANDLE;
             }
             AllocateOwnedBuffer(nNewCapacity);
@@ -163,16 +204,16 @@ public:
             // Create staging buffer
             VkBuffer stagingBuffer = VK_NULL_HANDLE;
             VmaAllocation stagingAllocation = VK_NULL_HANDLE;
-            GetMemoryAllocator()->AllocateBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU,
-                                                 stagingBuffer, stagingAllocation);
+            GetRendererMemoryAllocator()->AllocateBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                                         VMA_MEMORY_USAGE_CPU_TO_GPU, stagingBuffer, stagingAllocation);
 
             void* pMappedMemory = nullptr;
-            GetMemoryAllocator()->MapBuffer(stagingAllocation, &pMappedMemory);
+            GetRendererMemoryAllocator()->MapBuffer(stagingAllocation, &pMappedMemory);
             memcpy(pMappedMemory, pData, size);
-            GetMemoryAllocator()->UnmapBuffer(stagingAllocation);
+            GetRendererMemoryAllocator()->UnmapBuffer(stagingAllocation);
 
             // Submit the copy immedietly
-            GetRenderDevice()->ExecuteImmediateCommand(
+            GetRendererDevice()->ExecuteImmediateCommand(
                 [&](VkCommandBuffer commandBuffer)
                 {
                     VkBufferCopy copyRegion = {};
@@ -196,16 +237,16 @@ public:
 #endif
                 });
 
-            GetMemoryAllocator()->FreeBuffer(stagingBuffer, stagingAllocation);
+            GetRendererMemoryAllocator()->FreeBuffer(stagingBuffer, stagingAllocation);
         }
         else
         {
             if (pData != nullptr)
             {
                 void* pMappedMemory = nullptr;
-                GetMemoryAllocator()->MapBuffer(m_allocation, &pMappedMemory);
+                GetRendererMemoryAllocator()->MapBuffer(m_allocation, &pMappedMemory);
                 memcpy(pMappedMemory, pData, size);
-                GetMemoryAllocator()->UnmapBuffer(m_allocation);
+                GetRendererMemoryAllocator()->UnmapBuffer(m_allocation);
             }
         }
     }
@@ -219,12 +260,12 @@ public:
     virtual void* Map() override
     {
         void* pMappedPointer;
-        GetMemoryAllocator()->MapBuffer(m_allocation, &pMappedPointer);
+        GetRendererMemoryAllocator()->MapBuffer(m_allocation, &pMappedPointer);
         return pMappedPointer;
     }
     /// Release a mapping taken by `Map`. Must be called before the resource is destroyed - and, for an
     /// aliased resource, before the block it shares is freed.
-    virtual void Unmap() override { GetMemoryAllocator()->UnmapBuffer(m_allocation); }
+    virtual void Unmap() override { GetRendererMemoryAllocator()->UnmapBuffer(m_allocation); }
 
     size_t GetSize() const override { return m_nSize; }
     /// @return The bytes actually allocated, which is at least `GetSize()`: a buffer grown by `SetData`
@@ -232,8 +273,8 @@ public:
     size_t GetCapacity() const override { return m_nCapacity; }
     /// @return The Vulkan usage flags the buffer was created with.
     VkBufferUsageFlags GetBufferUsage() const override { return BUFFER_USAGE; }
-    /// @return The VMA memory usage the buffer was created with.
-    VmaMemoryUsage GetMemoryUsage() const override { return MEMORY_USAGE; }
+    /// @return The memory usage the buffer was created with, in the graph's vocabulary.
+    RenderGraph::GraphMemoryUsage GetMemoryUsage() const override { return ToGraphMemoryUsage(MEMORY_USAGE); }
 
 protected:
     /// Allocate this resource's own storage and record its capacity, so a later `SetData` reuses the
@@ -241,7 +282,7 @@ protected:
     /// @param size Bytes to allocate.
     void AllocateOwnedBuffer(size_t size)
     {
-        GetMemoryAllocator()->AllocateBuffer(size, BUFFER_USAGE, MEMORY_USAGE, m_buffer, m_allocation);
+        GetRendererMemoryAllocator()->AllocateBuffer(size, BUFFER_USAGE, MEMORY_USAGE, m_buffer, m_allocation);
         m_nCapacity = size;
     }
     /// @param size     Bytes to allocate.
@@ -249,7 +290,8 @@ protected:
     /// @param poolType Pool to allocate from: SBT and BVH need their own alignment and cannot be shared.
     void AllocateOwnedBuffer(size_t size, const std::string& name, PoolType poolType = PoolType::Default)
     {
-        GetMemoryAllocator()->AllocateBuffer(size, BUFFER_USAGE, MEMORY_USAGE, m_buffer, m_allocation, name, poolType);
+        GetRendererMemoryAllocator()->AllocateBuffer(size, BUFFER_USAGE, MEMORY_USAGE, m_buffer, m_allocation, name,
+                                                     poolType);
         m_nCapacity = size;
     }
 
@@ -316,12 +358,12 @@ public:
         createInfo.size = size;
         createInfo.offset = 0;
         createInfo.buffer = m_accelerationStructureBuffer.buffer();
-        VkExt::vkCreateAccelerationStructureKHR(GetRenderDevice()->GetDevice(), &createInfo, nullptr,
+        VkExt::vkCreateAccelerationStructureKHR(GetRendererDevice()->GetDevice(), &createInfo, nullptr,
                                                 &m_accelerationStructure);
     }
     virtual ~AccelerationStructure() override
     {
-        VkExt::vkDestroyAccelerationStructureKHR(GetRenderDevice()->GetDevice(), m_accelerationStructure, nullptr);
+        VkExt::vkDestroyAccelerationStructureKHR(GetRendererDevice()->GetDevice(), m_accelerationStructure, nullptr);
     }
 
     virtual VkObjectType GetVkObjectType() const override { return VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR; }
@@ -332,13 +374,14 @@ public:
         VkAccelerationStructureDeviceAddressInfoKHR info{
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
         info.accelerationStructure = m_accelerationStructure;
-        return VkExt::vkGetAccelerationStructureDeviceAddressKHR(GetRenderDevice()->GetDevice(), &info);
+        return VkExt::vkGetAccelerationStructureDeviceAddressKHR(GetRendererDevice()->GetDevice(), &info);
     }
 
     virtual void SetDebugName(const std::string& sName) const override
     {
         m_accelerationStructureBuffer.SetDebugName(sName);
-        setDebugUtilsObjectName(reinterpret_cast<uint64_t>(m_accelerationStructure), GetVkObjectType(), sName.c_str());
+        setDebugUtilsObjectName(GetRendererDevice()->GetDevice(), GetRendererDevice()->GetInstance(),
+                                reinterpret_cast<uint64_t>(m_accelerationStructure), GetVkObjectType(), sName.c_str());
     }
 
     const VkAccelerationStructureKHR& GetAccelerationStructure() const override { return m_accelerationStructure; }
@@ -354,7 +397,7 @@ public:
     {
         VkAccelerationStructureDeviceAddressInfoKHR addressInfo{
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, nullptr, m_accelerationStructure};
-        return VkExt::vkGetAccelerationStructureDeviceAddressKHR(GetRenderDevice()->GetDevice(), &addressInfo);
+        return VkExt::vkGetAccelerationStructureDeviceAddressKHR(GetRendererDevice()->GetDevice(), &addressInfo);
     }
 
 private:

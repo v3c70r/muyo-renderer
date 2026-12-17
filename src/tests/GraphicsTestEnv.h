@@ -10,6 +10,8 @@
 #include "Material.h"
 #include "MeshResourceManager.h"
 #include "PerObjResourceManager.h"
+#include "RenderDeviceHandles.h"
+#include "RenderGraph/RenderGraphBuilder.h"
 #include "RenderGraph/RenderGraphResources.h"
 #include "RenderResourceManager.h"
 #include "SamplerManager.h"
@@ -43,9 +45,7 @@ public:
     GraphicsTestEnv()
     {
         // The destructor does not run when a constructor throws, so a failure after the instance, surface or
-        // device exists has to tear down here instead of leaving it to the next fixture. That is #278: the
-        // next fixture's `Initialize` refuses a live instance (loud, by design from #277), so one
-        // device-capability failure used to cascade into every later test.
+        // device exists has to tear down here instead of leaking it (#278).
         const ConstructionFailure failure = s_nextConstructionFailure;
         s_nextConstructionFailure = ConstructionFailure::None;
         try
@@ -83,6 +83,10 @@ private:
     /// Runs the construction steps. Called from the constructor, so a throw can be caught and cleaned up.
     void Initialize(ConstructionFailure failure)
     {
+        // Muyo #324 removed the process-wide device and allocator; the fixture owns both and publishes
+        // them through the renderer's handles for the resource managers and test helpers that use them.
+        SetRendererDevice(&m_device);
+        SetRendererMemoryAllocator(&m_memoryAllocator);
         // The test host creates a headless surface when the loader offers one, so the device is given a
         // real present queue and the frame-sync/present path is exercisable in CI. Where the extension
         // is absent the surface stays null and the device is created exactly as before.
@@ -98,21 +102,21 @@ private:
         // or creates a messenger on its own (#58). Keeping the opt-in is what preserves the suite's
         // contract that a validation ERROR fails the run (AGENTS.md section 4), and it is the same
         // helper the apps use.
-        InitializeDeviceWithValidation(GetRenderDevice(), instanceExtensions);
+        InitializeDeviceWithValidation(&m_device, instanceExtensions);
         // Record the device the run started on before any later fixture can see the #157 fallback move it.
-        if (s_firstDeviceName.empty()) s_firstDeviceName = GetRenderDevice()->GetPhysicalDeviceName();
+        if (s_firstDeviceName.empty()) s_firstDeviceName = m_device.GetPhysicalDeviceName();
 #ifdef FEATURE_RAY_TRACING
         // Device-level ray tracing entry points are resolved through the instance.
-        VkExt::LoadInstanceFunctions(GetRenderDevice()->GetInstance());
+        VkExt::LoadInstanceFunctions(m_device.GetInstance());
 #endif
         if (bHeadlessSurface)
         {
             const auto pfnCreateHeadlessSurface = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(
-                vkGetInstanceProcAddr(GetRenderDevice()->GetInstance(), "vkCreateHeadlessSurfaceEXT"));
+                vkGetInstanceProcAddr(m_device.GetInstance(), "vkCreateHeadlessSurfaceEXT"));
             if (pfnCreateHeadlessSurface != nullptr)
             {
                 VkHeadlessSurfaceCreateInfoEXT surfaceInfo{VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT};
-                pfnCreateHeadlessSurface(GetRenderDevice()->GetInstance(), &surfaceInfo, nullptr, &m_surface);
+                pfnCreateHeadlessSurface(m_device.GetInstance(), &surfaceInfo, nullptr, &m_surface);
             }
         }
 
@@ -135,7 +139,7 @@ private:
             deviceExtensions.push_back("VK_EXT_muyo_test_forced_device_creation_failure");
         }
         const VkSurfaceKHR *pSurface = m_surface != VK_NULL_HANDLE ? &m_surface : nullptr;
-        GetRenderDevice()->CreateDevice(deviceExtensions, std::vector<const char *>(), pSurface, deviceFeatures);
+        m_device.CreateDevice(deviceExtensions, std::vector<const char *>(), pSurface, deviceFeatures);
         if (failure == ConstructionFailure::AfterDeviceCreation)
         {
             // The partial state this seam forces: a logical device exists, but no command pools, allocator
@@ -145,9 +149,9 @@ private:
         // The loader can offer the extension while the chosen device does not support the surface (AMDVLK
         // does not, Lavapipe does). `CreateDevice` then selects no present family; drop the surface so
         // present-path tests report their scope instead of using an unsupported one.
-        if (m_surface != VK_NULL_HANDLE && GetRenderDevice()->GetPresentQueue() == VK_NULL_HANDLE)
+        if (m_surface != VK_NULL_HANDLE && m_device.GetPresentQueue() == VK_NULL_HANDLE)
         {
-            vkDestroySurfaceKHR(GetRenderDevice()->GetInstance(), m_surface, nullptr);
+            vkDestroySurfaceKHR(m_device.GetInstance(), m_surface, nullptr);
             m_surface = VK_NULL_HANDLE;
         }
 
@@ -163,13 +167,13 @@ private:
         {
             bLoggedDevice = true;
             VkPhysicalDeviceProperties deviceProperties{};
-            vkGetPhysicalDeviceProperties(GetRenderDevice()->GetPhysicalDevice(), &deviceProperties);
+            vkGetPhysicalDeviceProperties(m_device.GetPhysicalDevice(), &deviceProperties);
             VkPhysicalDeviceDriverProperties driverProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
             VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
             properties2.pNext = &driverProperties;
-            vkGetPhysicalDeviceProperties2(GetRenderDevice()->GetPhysicalDevice(), &properties2);
+            vkGetPhysicalDeviceProperties2(m_device.GetPhysicalDevice(), &properties2);
 
-            VkRenderDevice *pDevice = GetRenderDevice();
+            VkRenderDevice *pDevice = &m_device;
             const VkPhysicalDeviceDescriptorHeapPropertiesEXT &heapProperties = pDevice->GetDescriptorHeapProperties();
             std::cerr
                 << "[test device] " << deviceProperties.deviceName << " (Vulkan "
@@ -196,13 +200,15 @@ private:
                                                        : "single queue family, cross-queue path NOT exercised")
                 << std::endl;
         }
-        GetRenderDevice()->CreateCommandPools();
+        m_device.CreateCommandPools();
         m_bCommandPoolsCreated = true;
-        GetMemoryAllocator()->Initalize(GetRenderDevice());
+        m_memoryAllocator.Initalize(&m_device);
         m_bMemoryAllocatorInitialized = true;
         // The graph's VMA-backed allocator, the device-side implementation of the graph-owned resource
-        // interface (#272). One per fixture: builders own their resources and release them through it.
-        m_graphAllocator = CreateVkGraphResourceAllocator(GetRenderDevice());
+        // interface (#272), built from the device and allocator this fixture owns (#324). One per fixture:
+        // builders own their resources and release them through it.
+        m_graphAllocator = std::make_unique<VkGraphResourceAllocator>(m_device, m_memoryAllocator);
+        SetRendererGraphAllocator(m_graphAllocator.get());
         GetRenderResourceManager()->Initialize();
         GetSamplerManager()->createSamplers();
         m_bSamplersCreated = true;
@@ -225,30 +231,37 @@ private:
         GetRenderResourceManager()->Unintialize();
         if (m_bCommandPoolsCreated)
         {
-            GetRenderDevice()->DestroyCommandPools();
+            m_device.DestroyCommandPools();
             m_bCommandPoolsCreated = false;
         }
         // The graph allocator holds no Vulkan objects of its own, but reset it while the memory allocator
         // it refers to is still alive, and before the fixture's own teardown releases that allocator.
+        SetRendererGraphAllocator(nullptr);
         m_graphAllocator.reset();
         if (m_bMemoryAllocatorInitialized)
         {
-            GetMemoryAllocator()->Unintialize();
+            m_memoryAllocator.Unintialize();
             m_bMemoryAllocatorInitialized = false;
         }
-        GetRenderDevice()->DestroyDevice();
+        m_device.DestroyDevice();
         if (m_surface != VK_NULL_HANDLE)
         {
-            vkDestroySurfaceKHR(GetRenderDevice()->GetInstance(), m_surface, nullptr);
+            vkDestroySurfaceKHR(m_device.GetInstance(), m_surface, nullptr);
             m_surface = VK_NULL_HANDLE;
         }
-        GetRenderDevice()->Unintialize();
+        m_device.Unintialize();
+        SetRendererMemoryAllocator(nullptr);
+        SetRendererDevice(nullptr);
     }
 
 protected:
     DrawLists m_mDrawList;
 
 private:
+    /// The device this fixture owns and publishes while it is alive (Muyo #324).
+    VkRenderDevice m_device;
+    /// The memory allocator this fixture owns and publishes while it is alive.
+    VkMemoryAllocator m_memoryAllocator;
     /// Device-side implementation of the graph's resource/allocator interface (#272).
     std::unique_ptr<RenderGraph::IGraphResourceAllocator> m_graphAllocator;
     /// Does the loader offer this instance extension? Asked before `vkCreateInstance`, because enabling
@@ -286,9 +299,9 @@ private:
     /// Checked before requesting the chain so an unsupported device keeps its existing tests; the heap
     /// probe itself skips with the same condition. The two features are queried rather than inferred from
     /// the extension strings: a device can expose an extension and report the feature false.
-    static bool DeviceSupportsDescriptorHeap()
+    bool DeviceSupportsDescriptorHeap()
     {
-        VkPhysicalDevice physicalDevice = GetRenderDevice()->GetPhysicalDevice();
+        VkPhysicalDevice physicalDevice = m_device.GetPhysicalDevice();
         uint32_t nExtensionCount = 0;
         if (vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &nExtensionCount, nullptr) != VK_SUCCESS)
         {
@@ -383,4 +396,16 @@ public:
         GetMaterialManager()->RefreshGPUResources();
     }
 };
+
+/// The graph services for the fixture this process has published.
+///
+/// The device and the graph allocator are owned by `GraphicsTestEnv` (Muyo #324 removed the library's
+/// convenience constructor); a test that builds a graph without a custom allocator or heap names the
+/// same two services here instead of repeating the initializer.
+/// @return Services naming the fixture's device and graph resource allocator.
+inline RenderGraph::RenderGraphServices GetRendererGraphServices()
+{
+    return RenderGraph::RenderGraphServices{.device = GetRendererDevice(),
+                                            .resourceAllocator = GetRendererGraphAllocator()};
+}
 }  // namespace Muyo

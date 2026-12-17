@@ -16,9 +16,9 @@ namespace Muyo
 /// The Vulkan label closes first, then the capture marker, so the two scopes nest the same way they
 /// were opened. @p T is `VkQueue` or `VkCommandBuffer`.
 ///
-/// The owning `VkDevice` is supplied by the caller rather than resolved from `GetRenderDevice()`:
-/// `muyo_device` is usable by a library client that owns its own device, and a marker that resolves the
-/// process-wide singleton labels the wrong device or none (#274).
+/// The owning `VkDevice` is supplied by the caller: `muyo_device` is usable by a library client that owns
+/// its own device, and a marker that resolved a process-wide device would label the wrong one or none
+/// (#274).
 ///
 /// This lives in the engine rather than `muyo_device` because it composes two concerns: the Vulkan
 /// label belongs to the device layer, and the capture backend is host policy (`CaptureTool.h`). Keeping
@@ -53,4 +53,4 @@ private:
 #define TOKENPASTE2(x, y) TOKENPASTE(x, y)
 
 #define SCOPED_MARKER(DEVICE, OBJ, MESSAGE) \
-    auto TOKENPASTE2(scoped_marker_, __LINE__) = ScopedMarker(DEVICE, OBJ, MESSAGE)
+    auto TOKENPASTE2(scoped_marker_, __LINE__) = ::Muyo::ScopedMarker(DEVICE, OBJ, MESSAGE)

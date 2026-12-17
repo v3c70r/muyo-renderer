@@ -91,15 +91,15 @@ TEST_CASE_METHOD(GraphicsTestEnv, "FrameSync: a headless swapchain presents seve
     // A headless surface chooses its own constraints; Lavapipe needs at least 4 images, so ask for what
     // the surface reports rather than a fixed number.
     VkSurfaceCapabilitiesKHR caps{};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GetRenderDevice()->GetPhysicalDevice(), GetHeadlessSurface(), &caps);
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GetRendererDevice()->GetPhysicalDevice(), GetHeadlessSurface(), &caps);
     const uint32_t imageCount = caps.minImageCount > 3 ? caps.minImageCount : 3;
     swapchain.CreateSwapchain(GetHeadlessSurface(),
-                              ChooseSurfaceFormat(GetRenderDevice()->GetPhysicalDevice(), GetHeadlessSurface()),
+                              ChooseSurfaceFormat(GetRendererDevice()->GetPhysicalDevice(), GetHeadlessSurface()),
                               VK_PRESENT_MODE_FIFO_KHR, imageCount, /*bOwnSurface=*/false);
     REQUIRE(swapchain.GetSwapChain() != VK_NULL_HANDLE);
     REQUIRE(swapchain.GetImageCount() == imageCount);
 
-    FrameSync sync(GetRenderDevice(), &swapchain, 3);
+    FrameSync sync(GetRendererDevice(), &swapchain, 3);
 
     const uint32_t framesToRun = 8;
     std::vector<uint32_t> slots;
@@ -123,7 +123,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "FrameSync: a headless swapchain presents seve
             CHECK(pairIt->second == frame->renderFinished);
         }
 
-        VkCommandBuffer cmd = GetRenderDevice()->AllocateReusablePrimaryCommandbuffer();
+        VkCommandBuffer cmd = GetRendererDevice()->AllocateReusablePrimaryCommandbuffer();
         commandBuffers.push_back(cmd);
         VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -145,15 +145,15 @@ TEST_CASE_METHOD(GraphicsTestEnv, "FrameSync: a headless swapchain presents seve
         submitInfo.pCommandBufferInfos = &cmdInfo;
         submitInfo.signalSemaphoreInfoCount = 1;
         submitInfo.pSignalSemaphoreInfos = &signalInfo;
-        REQUIRE(vkQueueSubmit2(GetRenderDevice()->GetGraphicsQueue(), 1, &submitInfo, frame->inFlight) == VK_SUCCESS);
+        REQUIRE(vkQueueSubmit2(GetRendererDevice()->GetGraphicsQueue(), 1, &submitInfo, frame->inFlight) == VK_SUCCESS);
 
         const VkResult presentResult = sync.Present(*frame);
         CHECK((presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR));
     }
 
     // A presented frame's command buffer may still be pending, so drain before freeing them.
-    REQUIRE(vkDeviceWaitIdle(GetRenderDevice()->GetDevice()) == VK_SUCCESS);
-    for (VkCommandBuffer cmd : commandBuffers) GetRenderDevice()->FreeReusablePrimaryCommandbuffer(cmd);
+    REQUIRE(vkDeviceWaitIdle(GetRendererDevice()->GetDevice()) == VK_SUCCESS);
+    for (VkCommandBuffer cmd : commandBuffers) GetRendererDevice()->FreeReusablePrimaryCommandbuffer(cmd);
 
     // The slot cycles 0,1,2,0,1,2,0,1, and each slot has its own acquire semaphore - the two things
     // the legacy renderer got wrong (one semaphore for the process, fence indexed by image).
@@ -181,13 +181,13 @@ TEST_CASE_METHOD(GraphicsTestEnv, "FrameSync: the graph renders into the acquire
 
     Swapchain swapchain;
     VkSurfaceCapabilitiesKHR caps{};
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GetRenderDevice()->GetPhysicalDevice(), GetHeadlessSurface(), &caps);
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GetRendererDevice()->GetPhysicalDevice(), GetHeadlessSurface(), &caps);
     const uint32_t imageCount = caps.minImageCount > 3 ? caps.minImageCount : 3;
     swapchain.CreateSwapchain(GetHeadlessSurface(),
-                              ChooseSurfaceFormat(GetRenderDevice()->GetPhysicalDevice(), GetHeadlessSurface()),
+                              ChooseSurfaceFormat(GetRendererDevice()->GetPhysicalDevice(), GetHeadlessSurface()),
                               VK_PRESENT_MODE_FIFO_KHR, imageCount, /*bOwnSurface=*/false);
 
-    FrameSync sync(GetRenderDevice(), &swapchain, 3);
+    FrameSync sync(GetRendererDevice(), &swapchain, 3);
 
     const uint32_t framesToRun = 6;
     for (uint32_t i = 0; i < framesToRun; ++i)
@@ -195,7 +195,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "FrameSync: the graph renders into the acquire
         const std::optional<FrameSync::Frame> frame = sync.BeginFrame();
         REQUIRE(frame.has_value());
 
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.ImportResource("Present", swapchain.GetImageResource(frame->imageIndex));
         builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "Present",
                                                   .queueType = QueueType::GRAPHICS,
@@ -212,6 +212,6 @@ TEST_CASE_METHOD(GraphicsTestEnv, "FrameSync: the graph renders into the acquire
         CHECK((presentResult == VK_SUCCESS || presentResult == VK_SUBOPTIMAL_KHR));
     }
 
-    REQUIRE(vkDeviceWaitIdle(GetRenderDevice()->GetDevice()) == VK_SUCCESS);
+    REQUIRE(vkDeviceWaitIdle(GetRendererDevice()->GetDevice()) == VK_SUCCESS);
     swapchain.DestroySwapchain();
 }

@@ -38,6 +38,15 @@ compile at C++20 on MSVC. The migrations are tracked as
 [#1](https://github.com/v3c70r/muyo-renderer/issues/1) and
 [#21](https://github.com/v3c70r/muyo-renderer/issues/21).
 
+## Host-owned device
+
+Muyo no longer provides a process-wide `VkRenderDevice` or `VkMemoryAllocator`. A host that embeds
+`muyo_renderer` owns both, constructs `Muyo::VkGraphResourceAllocator(device, allocator)`, and publishes
+the device and memory allocator through [`src/RenderDeviceHandles.h`](src/RenderDeviceHandles.h) for the
+renderer's resource managers and helpers; the graph services themselves take the device and graph
+allocator by construction. `src/app/helloVulkan.cpp` and `src/tests/GraphicsTestEnv.h` are the two working
+examples.
+
 ## Tests
 
 ```sh

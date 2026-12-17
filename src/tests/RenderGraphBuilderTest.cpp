@@ -104,7 +104,7 @@ public:
 /// The wrapper pushes the image index and keeps whatever dispatch/empty callback the test had.
 void ConvertFillNode(RenderGraphNodeCreateInfo& node)
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B1b-5b-1 fill node needs it");
     }
@@ -154,7 +154,7 @@ void ConvertCameraNode(RenderGraphNodeCreateInfo& node, const char* cameraHandle
                        const char* vertexShader, const char* fragmentShader = nullptr,
                        std::optional<glm::vec4> solidColor = std::nullopt)
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B1b-5b-4 camera node needs it");
     }
@@ -224,8 +224,8 @@ void ConvertRayTracingNode(RenderGraphNodeCreateInfo& node, const char* cameraHa
                            const char* outputHandle)
 {
     const VkDeviceSize asDescriptorSize =
-        GetRenderDevice()->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled() || asDescriptorSize != 8)
+        GetRendererDevice()->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled() || asDescriptorSize != 8)
     {
         SKIP("descriptor heap with an 8-byte AS descriptor is needed for the RT heap path; this device reports " +
              std::to_string(asDescriptorSize) + " bytes");
@@ -298,14 +298,14 @@ public:
         return it == m_buffers.end() ? nullptr : it->second;
     }
 
-    std::unique_ptr<IGraphBuffer> CreateBuffer(size_t size, VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage,
+    std::unique_ptr<IGraphBuffer> CreateBuffer(size_t size, VkBufferUsageFlags usage, GraphMemoryUsage memoryUsage,
                                                const std::string& debugName, GraphBufferPool pool) override
     {
         std::unique_ptr<IGraphBuffer> buffer = m_inner.CreateBuffer(size, usage, memoryUsage, debugName, pool);
         if (debugName.rfind("SBT_", 0) == 0) m_buffers[debugName] = buffer.get();
         return buffer;
     }
-    std::unique_ptr<IGraphImage> CreateImage(const VkImageCreateInfo& imageInfo, VmaMemoryUsage memoryUsage,
+    std::unique_ptr<IGraphImage> CreateImage(const VkImageCreateInfo& imageInfo, GraphMemoryUsage memoryUsage,
                                              const std::string& debugName) override
     {
         return m_inner.CreateImage(imageInfo, memoryUsage, debugName);
@@ -329,7 +329,7 @@ public:
         return m_inner.QueryImageRequirements(image);
     }
     GraphMemoryBlock AllocateAliasingBlock(const VkMemoryRequirements& requirements,
-                                           VmaMemoryUsage memoryUsage) override
+                                           GraphMemoryUsage memoryUsage) override
     {
         return m_inner.AllocateAliasingBlock(requirements, memoryUsage);
     }
@@ -341,8 +341,8 @@ public:
     {
         m_inner.BindImageToBlock(image, block, offset);
     }
-    void FreeAliasingBlock(GraphMemoryBlock block) override { m_inner.FreeAliasingBlock(block); }
-    void AllocateBuffer(size_t size, VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage, VkBuffer& buffer,
+    void FreeAliasingBlock(GraphMemoryBlock& block) override { m_inner.FreeAliasingBlock(block); }
+    void AllocateBuffer(size_t size, VkBufferUsageFlags usage, GraphMemoryUsage memoryUsage, VkBuffer& buffer,
                         GraphMemoryBlock& memory) override
     {
         m_inner.AllocateBuffer(size, usage, memoryUsage, buffer, memory);
@@ -373,7 +373,7 @@ static uint32_t CountNonBlackPixels(const IGraphImage* pTarget)
 
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, bufferSize);
 
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             // The graph leaves color attachments in COLOR_ATTACHMENT_OPTIMAL.
@@ -445,7 +445,7 @@ static uint32_t CountPixelsMatching(const IGraphImage* pTarget, const glm::vec3&
     const size_t bufferSize = static_cast<size_t>(extent.width) * extent.height * pixelSize;
 
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, bufferSize);
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -487,7 +487,7 @@ static uint32_t CountPixelsMatching(const IGraphImage* pTarget, const glm::vec3&
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Single quad node no descriptor sets",
                  "[RenderGraphBuilder][DescriptorHeap]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; this case now exercises the B1b-2 heap path");
     }
@@ -505,9 +505,9 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Single quad node no descr
     const uint32_t nQuadIndexCount = static_cast<uint32_t>(quadIndices.size());
 
     DescriptorHeapService heap;
-    heap.Initialize(GetRenderDevice());
+    heap.Initialize(GetRendererDevice());
     RenderGraphServices services{
-        .device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator(), .descriptorHeap = &heap};
+        .device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator(), .descriptorHeap = &heap};
     RenderGraphBuilder builder(services);
 
     // Graph-owned resources (allocated at Build()).
@@ -593,7 +593,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: executing the same builde
     // compute family both segments resolve to one family and no transfer is recorded - the WARN says
     // so rather than letting a green run imply the handover was exercised. The executor-level test
     // below covers that path on any device, because it keys on segment indices and not on families.
-    if (!GetRenderDevice()->IsComputeQueueDedicated())
+    if (!GetRendererDevice()->IsComputeQueueDedicated())
     {
         WARN(
             "no dedicated compute queue family on this device: both segments resolve to one family, "
@@ -610,7 +610,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: executing the same builde
     auto* pQuadIB = GetRenderResourceManager()->GetIndexBuffer<uint32_t>("TwiceQuadIndexBuffer", quadIndices);
     const uint32_t nQuadIndexCount = static_cast<uint32_t>(quadIndices.size());
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("TwiceOutput",
                         ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
                                           .extent = {WIDTH, HEIGHT},
@@ -697,7 +697,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Execute(info) chains exec
     // executed anywhere on any machine - the extra empty submission that folds several segments' done
     // semaphores into the caller's single outward one. That join is the path a windowed frame loop
     // needs, because a multi-segment frame cannot signal the caller from one terminal submit.
-    if (!GetRenderDevice()->IsComputeQueueDedicated())
+    if (!GetRendererDevice()->IsComputeQueueDedicated())
     {
         WARN("no dedicated compute queue family: the plan still has two segments here, but no handover");
     }
@@ -713,7 +713,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Execute(info) chains exec
     auto* pQuadIB = GetRenderResourceManager()->GetIndexBuffer<uint32_t>("ChainQuadIndexBuffer", quadIndices);
     const uint32_t nQuadIndexCount = static_cast<uint32_t>(quadIndices.size());
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("ChainOutput",
                         ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
                                           .extent = {WIDTH, HEIGHT},
@@ -778,7 +778,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Execute(info) chains exec
     auto* pTarget = dynamic_cast<const IGraphImage*>(builder.ResolveResource("ChainOutput"));
     REQUIRE(pTarget != nullptr);
 
-    VkDevice device = GetRenderDevice()->GetDevice();
+    VkDevice device = GetRendererDevice()->GetDevice();
     VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkSemaphore semaphoreInitial = VK_NULL_HANDLE;
@@ -798,7 +798,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Execute(info) chains exec
     std::vector<VkCommandBuffer> pendingCommandBuffers;
     const auto submitEmpty = [&](VkSemaphore waitOn, VkSemaphore signalOn, VkFence fence)
     {
-        VkCommandBuffer cmdBuf = GetRenderDevice()->AllocateImmediateCommandBuffer();
+        VkCommandBuffer cmdBuf = GetRendererDevice()->AllocateImmediateCommandBuffer();
         pendingCommandBuffers.push_back(cmdBuf);
 
         VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -830,7 +830,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Execute(info) chains exec
             submitInfo.signalSemaphoreInfoCount = 1;
             submitInfo.pSignalSemaphoreInfos = &signalInfo;
         }
-        VK_ASSERT(vkQueueSubmit2(GetRenderDevice()->GetImmediateQueue(), 1, &submitInfo, fence));
+        VK_ASSERT(vkQueueSubmit2(GetRendererDevice()->GetImmediateQueue(), 1, &submitInfo, fence));
     };
 
     // Pre-signal: execution 1 must have something to wait on. Waiting the fence here is what makes it
@@ -863,7 +863,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Execute(info) chains exec
     // buffer the driver may still be reading trips VUID-vkFreeCommandBuffers-pCommandBuffers-00047.
     for (VkCommandBuffer cmdBuf : pendingCommandBuffers)
     {
-        GetRenderDevice()->FreeImmediateCommandBuffer(cmdBuf);
+        GetRendererDevice()->FreeImmediateCommandBuffer(cmdBuf);
     }
     vkDestroyFence(device, fencePresignal, nullptr);
     vkDestroyFence(device, fenceFinished, nullptr);
@@ -891,7 +891,7 @@ void RecordEmptyCommandBuffers(const RenderGraphExecutor::ExecutionSlot& slot)
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: specialization constants reach the compiled pipeline",
                  "[RenderGraphBuilder]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the heap-only graph needs it");
     }
@@ -910,13 +910,13 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: specialization constants 
     // the same three services from the engine's globals - both paths are therefore exercised, and #53's
     // claim that no internal site reaches for a global is closed by grepping the directory.
     RenderGraphBuilder builder(
-        RenderGraphServices{.device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator()});
+        RenderGraphServices{.device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator()});
     builder.AddResource(
         "SpecOut", BufferResourceDesc{.count = 2,
                                       .stride = sizeof(uint32_t),
                                       .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                      .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                      .memoryProperties = GraphMemoryUsage::CpuToGpu});
 
     RenderGraphNodeCreateInfo node{.nodeName = "SpecConstantNode",
                                    .queueType = QueueType::COMPUTE,
@@ -953,7 +953,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: specialization constants 
     REQUIRE(pOut != nullptr);
 
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, 2 * sizeof(uint32_t));
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -986,7 +986,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: specialization constants 
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a failed Build() keeps its message and leaves the device clean",
                  "[RenderGraphBuilder]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the heap-only graph needs it");
     }
@@ -1007,13 +1007,13 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a failed Build() keeps it
     // the fixture performs after this case returns - were the node's objects still alive, destroying the
     // device would raise the leaked-object VUID and abort the run instead of failing a case.
     RenderGraphBuilder builder(
-        RenderGraphServices{.device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator()});
+        RenderGraphServices{.device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator()});
     builder.AddResource(
         "SpecOut", BufferResourceDesc{.count = 2,
                                       .stride = sizeof(uint32_t),
                                       .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                      .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                      .memoryProperties = GraphMemoryUsage::CpuToGpu});
 
     RenderGraphNodeCreateInfo node{
         .nodeName = "BadSpecConstantNode",
@@ -1034,12 +1034,12 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a failed Build() keeps it
     // A second builder against the same device, because "the failure cost the graph, not the device" is
     // the part a long-running service depends on.
     RenderGraphBuilder recovered(
-        RenderGraphServices{.device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator()});
+        RenderGraphServices{.device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator()});
     recovered.AddResource("RecoveredOut", BufferResourceDesc{.count = 1,
                                                              .stride = sizeof(uint32_t),
                                                              .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                       VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                             .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                             .memoryProperties = GraphMemoryUsage::CpuToGpu});
     recovered.AddNode(RenderGraphNodeCreateInfo{
         .nodeName = "RecoveredNode",
         .queueType = QueueType::COMPUTE,
@@ -1053,20 +1053,22 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a failed Build() keeps it
     recovered.Build();
 }
 
-TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: transients that are never live at once share one offset",
+TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: host-written transients never share an offset",
                  "[RenderGraphBuilder]")
 {
-    // #16's observable, on a graph built for it rather than borrowed. Two host-written buffers, used
-    // strictly one after the other, so their live ranges do not overlap and the planner has nothing to be
-    // careful about - which is what makes the saving real rather than incidental.
+    // #366. Two host-written buffers, used strictly one after the other, are still not aliased: a host
+    // write runs before the execution's GPU work is submitted, so no device barrier can order the first
+    // buffer's GPU use before the second buffer's host write. The planner therefore gives each its own
+    // offset even though their declared live ranges do not overlap. The shareable case is the image test
+    // below, whose writers are GPU nodes.
     RenderGraphBuilder builder(
-        RenderGraphServices{.device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator()});
+        RenderGraphServices{.device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator()});
     for (const char* name : {"AliasFirst", "AliasSecond"})
     {
         builder.AddResource(name, BufferResourceDesc{.count = 4,
                                                      .stride = sizeof(uint32_t),
                                                      .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                                     .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                     .memoryProperties = GraphMemoryUsage::CpuToGpu});
     }
 
     const auto addWriter = [&builder](const char* nodeName, const char* handle, uint32_t value)
@@ -1101,9 +1103,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: transients that are never
     INFO("aliasing: " << plan.blocks.size() << " blocks, " << plan.reservedBytes << " bytes reserved for "
                       << plan.individualBytes << " bytes of transients, " << plan.SlotCount() << " offsets");
     REQUIRE(plan.blocks.size() == 1);
-    REQUIRE(plan.SlotCount() == 1);
-    REQUIRE(plan.blocks.front().slots.front().members.size() == 2);
-    CHECK(plan.reservedBytes < plan.individualBytes);
+    REQUIRE(plan.SlotCount() == 2);
+    REQUIRE(plan.blocks.front().slots.size() == 2);
+    CHECK(plan.blocks.front().slots[0].members.size() == 1);
+    CHECK(plan.blocks.front().slots[1].members.size() == 1);
+    CHECK_FALSE(plan.SharesMemory());
 }
 
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a transient mapping must not outlive its node",
@@ -1117,11 +1121,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a transient mapping must 
     // normally and the misuse is invisible, which is the test's teeth.
     const auto buildLeakyGraph = [](QueueType queueType)
     {
-        auto builder = std::make_unique<RenderGraphBuilder>(GetRenderDevice());
+        auto builder = std::make_unique<RenderGraphBuilder>(GetRendererGraphServices());
         builder->AddResource("Leaky", BufferResourceDesc{.count = 4,
                                                          .stride = sizeof(uint32_t),
                                                          .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                                         .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                         .memoryProperties = GraphMemoryUsage::CpuToGpu});
         builder->AddNode(RenderGraphNodeCreateInfo{.nodeName = "LeavesItMapped",
                                                    .queueType = queueType,
                                                    .resourceUses = {ResourceUse{.handle = ResourceHandle("Leaky"),
@@ -1173,7 +1177,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: images that are never liv
     // plan, bind, then create the view. Validation is on, so a wrong order (the view before the bind) or a
     // leaked image shows up as a validation error rather than silently.
     RenderGraphBuilder builder(
-        RenderGraphServices{.device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator()});
+        RenderGraphServices{.device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator()});
     for (const char* name : {"ImageAliasFirst", "ImageAliasSecond"})
     {
         builder.AddResource(name, ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -1225,7 +1229,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an async and a graphics t
     // across families nothing does, because the executor waits only on a shared handle and these are two.
     // The planner must refuse the offset then - and is correct to allow it when the device has a single
     // family, where there is no cross-queue path at all.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     for (const char* name : {"AsyncTarget", "GraphicsTarget"})
     {
         builder.AddResource(name, ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -1255,10 +1259,10 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an async and a graphics t
     // The axis this case needs is the queue topology, so it states the device it ran on and asserts what
     // that topology permits rather than a fixed number.
     const bool bDedicatedComputeFamily =
-        GetRenderDevice()->GetComputeQueueFamily() != GetRenderDevice()->GetGraphicsQueueFamily();
+        GetRendererDevice()->GetComputeQueueFamily() != GetRendererDevice()->GetGraphicsQueueFamily();
     const TransientMemoryPlan& plan = builder.GetTransientMemoryPlan();
-    INFO("queue families: graphics=" << GetRenderDevice()->GetGraphicsQueueFamily() << " compute="
-                                     << GetRenderDevice()->GetComputeQueueFamily() << "; slots=" << plan.SlotCount());
+    INFO("queue families: graphics=" << GetRendererDevice()->GetGraphicsQueueFamily() << " compute="
+                                     << GetRendererDevice()->GetComputeQueueFamily() << "; slots=" << plan.SlotCount());
     // One family: same domain, so the saving is real and correct. Two families: no ordering exists across
     // them, so separate offsets are the only safe answer.
     REQUIRE(plan.SlotCount() == (bDedicatedComputeFamily ? 2u : 1u));
@@ -1267,7 +1271,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an async and a graphics t
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a buffer range binds only that byte range",
                  "[RenderGraphBuilder]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the heap-only graph needs it");
     }
@@ -1284,7 +1288,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a buffer range binds only
     // exception text erased (review C1). Deriving it keeps the case rather than skipping it, which
     // would drop coverage on exactly the devices where the alignment rule matters.
     VkPhysicalDeviceProperties deviceProperties{};
-    vkGetPhysicalDeviceProperties(GetRenderDevice()->GetPhysicalDevice(), &deviceProperties);
+    vkGetPhysicalDeviceProperties(GetRendererDevice()->GetPhysicalDevice(), &deviceProperties);
     const uint32_t nAlignment = deviceProperties.limits.minStorageBufferOffsetAlignment;
     const uint32_t nOffsetElements =
         std::max<uint32_t>(nAlignment, sizeof(uint32_t)) / static_cast<uint32_t>(sizeof(uint32_t));
@@ -1292,13 +1296,13 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a buffer range binds only
     INFO("minStorageBufferOffsetAlignment = " << nAlignment << " bytes, so the range starts at element "
                                               << nOffsetElements);
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource(
         "RangedOut", BufferResourceDesc{.count = nElementCount,
                                         .stride = sizeof(uint32_t),
                                         .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                                  VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                        .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                        .memoryProperties = GraphMemoryUsage::CpuToGpu});
 
     RenderGraphNodeCreateInfo node{
         .nodeName = "RangedNode",
@@ -1335,7 +1339,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a buffer range binds only
 
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU,
                             nElementCount * sizeof(uint32_t));
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -1374,7 +1378,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: growing an imported buffe
     // as freed memory. A buffer now keeps its allocation and only reallocates past its capacity, so a
     // grow inside it leaves the handle the descriptor names untouched. The heap descriptor carries the
     // buffer's device address, so the same staleness argument applies to it (B1b-5b-3).
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B1b-5b-3 copy node needs it");
     }
@@ -1384,14 +1388,14 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: growing an imported buffe
     source.SetData(initial.data(), sizeof(initial));
     const VkBuffer bufferBefore = source.buffer();
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.ImportResource("Source", &source);
     builder.AddResource(
         "Copied", BufferResourceDesc{.count = 4,
                                      .stride = sizeof(uint32_t),
                                      .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                               VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                     .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                     .memoryProperties = GraphMemoryUsage::CpuToGpu});
 
     uint32_t nByteCount = 4 * sizeof(uint32_t);
     builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "CopiesSource",
@@ -1441,7 +1445,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: growing an imported buffe
     REQUIRE(pCopied != nullptr);
 
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, 4 * sizeof(uint32_t));
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkBufferMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
@@ -1479,9 +1483,10 @@ TEST_CASE("RenderGraphBuilder: a missing service is named and never dereferenced
     // a message rather than a null dereference inside a member initialiser - which is why m_services is
     // declared before the members that dereference it, and why this throws rather than asserting.
     // Device-independent: every rejection happens before anything touches Vulkan.
+    Muyo::VkRenderDevice device;
     CHECK_THROWS_WITH(RenderGraphBuilder(RenderGraphServices{}),
                       Catch::Matchers::ContainsSubstring("services.device is null"));
-    CHECK_THROWS_WITH(RenderGraphBuilder(RenderGraphServices{.device = GetRenderDevice()}),
+    CHECK_THROWS_WITH(RenderGraphBuilder(RenderGraphServices{.device = &device}),
                       Catch::Matchers::ContainsSubstring("services.resourceAllocator is null"));
 }
 
@@ -1493,11 +1498,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: reading a transient nothi
     // barrier moves the image out of VK_IMAGE_LAYOUT_UNDEFINED, which discards contents rather than
     // preserving them. The message names the node, the resource, and the escape - the mistake is usually
     // a missing Persistent. Revert the check and this Build() succeeds, which is the bug.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("NeverWritten", BufferResourceDesc{.count = 4,
                                                            .stride = sizeof(uint32_t),
                                                            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                           .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                           .memoryProperties = GraphMemoryUsage::CpuToGpu});
     builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "ReadsIt",
                                               .queueType = QueueType::COMPUTE,
                                               .resourceUses = {ResourceUse{.handle = ResourceHandle("NeverWritten"),
@@ -1515,7 +1520,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: reading a transient nothi
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an async node keeps its own compute segment on any topology",
                  "[RenderGraphBuilder]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the heap-only graph needs it");
     }
@@ -1523,7 +1528,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an async node keeps its o
     // compute family the node still gets its own compute segment, but on the graphics family, so the plan
     // serialises it. `GetExecutionPlan()` exposes that shape and `IsComputeQueueDedicated()` is the query an
     // app uses to choose. Build() warns once when the request cannot be honoured.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     const auto makeNode = [](const char* name, bool bAsync)
     {
         return RenderGraphNodeCreateInfo{.nodeName = name,
@@ -1537,7 +1542,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an async node keeps its o
 
     CHECK_NOTHROW(builder.Build());
     const RenderGraphExecutionPlan& plan = builder.GetExecutionPlan();
-    INFO("dedicated compute family: " << GetRenderDevice()->IsComputeQueueDedicated()
+    INFO("dedicated compute family: " << GetRendererDevice()->IsComputeQueueDedicated()
                                       << " (segments=" << plan.GetSegmentCount() << ")");
 
     // One segment per queue key: the async node gets a compute segment whether or not a dedicated family
@@ -1554,7 +1559,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a node's shape and its at
     // the attachments of one node render to one framebuffer, so their extents have to agree.
     SECTION("attachments with different extents are rejected")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("Colour", ImageResourceDesc{.format = VK_FORMAT_R8G8B8A8_UNORM,
                                                         .extent = {16, 16},
                                                         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT});
@@ -1580,7 +1585,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a node's shape and its at
     }
     SECTION("a graphics node with one shader is rejected")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         CHECK_THROWS_WITH(builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "HalfPipeline",
                                                                     .queueType = QueueType::GRAPHICS,
                                                                     .shaderNames = {"forward.vert.slang"},
@@ -1590,7 +1595,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a node's shape and its at
     }
     SECTION("a compute node with two shaders is rejected")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         CHECK_THROWS_WITH(
             builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "TooMany",
                                                       .queueType = QueueType::COMPUTE,
@@ -1608,10 +1613,9 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a use's kind and usage mu
     // is a declaration error, rejected at AddNode with both the node and the resource named.
     const auto image = [](VkImageUsageFlags usage)
     { return ImageResourceDesc{.format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {16, 16}, .usage = usage}; };
-    const auto buffer = [](VkBufferUsageFlags usage)
-    {
+    const auto buffer = [](VkBufferUsageFlags usage) {
         return BufferResourceDesc{
-            .count = 4, .stride = 4, .usage = usage, .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU};
+            .count = 4, .stride = 4, .usage = usage, .memoryProperties = GraphMemoryUsage::CpuToGpu};
     };
     const auto node = [](const char* name, ResourceUse use)
     {
@@ -1626,7 +1630,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a use's kind and usage mu
 
     SECTION("a declared image missing the role's allocation bit is rejected")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("Image", image(VK_IMAGE_USAGE_SAMPLED_BIT));
         CHECK_THROWS_WITH(builder.AddNode(node("BadUsage", ResourceUse{.handle = ResourceHandle("Image"),
                                                                        .io = ResourceIOType::READ_WRITE,
@@ -1638,7 +1642,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a use's kind and usage mu
     }
     SECTION("a declared buffer missing the role's allocation bit is rejected")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("Buffer", buffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
         CHECK_THROWS_WITH(builder.AddNode(node("BadBufferUsage", ResourceUse{.handle = ResourceHandle("Buffer"),
                                                                              .io = ResourceIOType::READ,
@@ -1649,7 +1653,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a use's kind and usage mu
     }
     SECTION("an image carrying the bit is accepted")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("Image", image(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT));
         CHECK_NOTHROW(builder.AddNode(node("GoodUsage", ResourceUse{.handle = ResourceHandle("Image"),
                                                                     .io = ResourceIOType::READ_WRITE,
@@ -1658,7 +1662,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a use's kind and usage mu
     }
     SECTION("an image role on a buffer is rejected even though the kind matches")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("Buffer", buffer(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
         CHECK_THROWS_WITH(builder.AddNode(node("ImageRoleOnBuffer", ResourceUse{.handle = ResourceHandle("Buffer"),
                                                                                 .io = ResourceIOType::READ,
@@ -1669,7 +1673,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a use's kind and usage mu
     }
     SECTION("a kind that does not match the resource is rejected")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("Image", image(VK_IMAGE_USAGE_SAMPLED_BIT));
         CHECK_THROWS_WITH(builder.AddNode(node("WrongKind", ResourceUse{.handle = ResourceHandle("Image"),
                                                                         .io = ResourceIOType::READ,
@@ -1687,11 +1691,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an invalid resource decla
     // #127. A desc is input: a zero size, an undefined format or a zero usage set cannot become a valid
     // allocation, so it is rejected where it was declared rather than inside the allocator or at a driver
     // VUID that names a handle.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     const auto buffer = [](uint64_t count, uint64_t stride, VkBufferUsageFlags usage)
     {
         return BufferResourceDesc{
-            .count = count, .stride = stride, .usage = usage, .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU};
+            .count = count, .stride = stride, .usage = usage, .memoryProperties = GraphMemoryUsage::CpuToGpu};
     };
     const auto image = [](VkFormat format, VkExtent2D extent, uint32_t mips, uint32_t layers, VkImageUsageFlags usage)
     { return ImageResourceDesc{.format = format, .extent = extent, .mips = mips, .layers = layers, .usage = usage}; };
@@ -1763,7 +1767,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an image role must fit it
 
     SECTION("a depth attachment on a colour format is rejected")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("Colour", ImageResourceDesc{.format = VK_FORMAT_R8G8B8A8_UNORM,
                                                         .extent = {16, 16},
                                                         .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
@@ -1775,7 +1779,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an image role must fit it
     }
     SECTION("a colour attachment on a depth format is rejected")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("Depth", ImageResourceDesc{.format = VK_FORMAT_D32_SFLOAT,
                                                        .extent = {16, 16},
                                                        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
@@ -1797,7 +1801,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an image role must fit it
         for (VkFormat format : candidates)
         {
             VkFormatProperties formatProperties{};
-            vkGetPhysicalDeviceFormatProperties(GetRenderDevice()->GetPhysicalDevice(), format, &formatProperties);
+            vkGetPhysicalDeviceFormatProperties(GetRendererDevice()->GetPhysicalDevice(), format, &formatProperties);
             if ((formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0)
             {
                 noStorageFormat = format;
@@ -1806,12 +1810,12 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an image role must fit it
         }
 
         VkPhysicalDeviceProperties deviceProperties{};
-        vkGetPhysicalDeviceProperties(GetRenderDevice()->GetPhysicalDevice(), &deviceProperties);
+        vkGetPhysicalDeviceProperties(GetRendererDevice()->GetPhysicalDevice(), &deviceProperties);
         INFO("device: " << deviceProperties.deviceName);
         INFO("no-storage format chosen: " << static_cast<int>(noStorageFormat));
         REQUIRE(noStorageFormat != VK_FORMAT_UNDEFINED);
 
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("NoStorage", ImageResourceDesc{.format = noStorageFormat,
                                                            .extent = {16, 16},
                                                            .usage = VK_IMAGE_USAGE_STORAGE_BIT,
@@ -2012,7 +2016,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the stage filter reflects
     // ray-tracing feature structs only in the RT configuration and no geometry/tessellation/mesh-shader
     // structs at all, so a compile-time constant would report a stage unusable on a device that enabled it.
     // The fixture creates the RG-shaped device.
-    const VkPipelineStageFlags2 enabled = GetRenderDevice()->EnabledPipelineStages();
+    const VkPipelineStageFlags2 enabled = GetRendererDevice()->EnabledPipelineStages();
     CHECK((enabled & VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT) != 0);
     CHECK((enabled & VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT) != 0);
     CHECK((enabled & VK_PIPELINE_STAGE_2_TRANSFER_BIT) != 0);
@@ -2034,15 +2038,15 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a host write is declared,
                  "[RenderGraphBuilder]")
 {
     // #152. Three ways to get the declaration wrong, each caught where it is written rather than at draw time.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("DeviceOnly", BufferResourceDesc{.count = 1,
                                                          .stride = sizeof(uint32_t),
                                                          .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                                         .memoryProperties = VMA_MEMORY_USAGE_GPU_ONLY});
+                                                         .memoryProperties = GraphMemoryUsage::GpuOnly});
     builder.AddResource("HostVisible", BufferResourceDesc{.count = 1,
                                                           .stride = sizeof(uint32_t),
                                                           .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                                          .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                          .memoryProperties = GraphMemoryUsage::CpuToGpu});
     builder.AddResource(
         "Target",
         ImageResourceDesc{.format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {8, 8}, .usage = VK_IMAGE_USAGE_SAMPLED_BIT});
@@ -2082,7 +2086,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a host write is declared,
                                                             ResourceUsage::UNIFORM_BUFFER, ResourceKind::BUFFER)},
                                        .execute = [](RenderGraphNodeContext&) {}}),
                       Catch::Matchers::ContainsSubstring("'GpuMemoryHostWriter'") &&
-                          Catch::Matchers::ContainsSubstring("device-only memory"));
+                          Catch::Matchers::ContainsSubstring("not one of the graph's host-visible usages"));
 
     // And the correct declaration is accepted, so the checks are not simply rejecting everything.
     builder.AddNode({.nodeName = "CorrectWriter",
@@ -2195,7 +2199,7 @@ TEST_CASE("RenderGraphBuilder: a use the device cannot enable is reported, not s
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Persistent and imported resources may be read unwritten",
                  "[RenderGraphBuilder]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the heap-only graph needs it");
     }
@@ -2204,12 +2208,12 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Persistent and imported r
     // demanding a write for either would reject exactly the graphs that declare them correctly.
     SECTION("Persistent declared with AddResource")
     {
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.AddResource("History", BufferResourceDesc{.count = 4,
                                                           .stride = sizeof(uint32_t),
                                                           .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                          .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                          .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                           .lifetime = ResourceLifetime::Persistent});
         builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "ReadsHistory",
                                                   .queueType = QueueType::COMPUTE,
@@ -2227,7 +2231,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: Persistent and imported r
     {
         BufferResource imported(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                                 VMA_MEMORY_USAGE_CPU_TO_GPU, 4 * sizeof(uint32_t));
-        RenderGraphBuilder builder(GetRenderDevice());
+        RenderGraphBuilder builder(GetRendererGraphServices());
         builder.ImportResource("Outside", &imported);
         builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "ReadsOutside",
                                                   .queueType = QueueType::COMPUTE,
@@ -2250,11 +2254,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: in-flight above one rejec
     // there is no per-slot copy to make and two overlapping executions would write the same memory with
     // no cross-execution barrier. The builder refuses that declaration by name rather than racing it.
     // Imported resources are the per-execution path (bound from each slot's ring) and are allowed.
-    RenderGraphBuilder builder(GetRenderDevice(), 2);
+    RenderGraphBuilder builder(GetRendererGraphServices(), 2);
     builder.AddResource("OwnedWhileOverlapping", BufferResourceDesc{.count = 1,
                                                                     .stride = sizeof(uint32_t),
                                                                     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                                    .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                                    .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                                     .lifetime = ResourceLifetime::Persistent});
     CHECK_THROWS_WITH(builder.Build(), Catch::Matchers::ContainsSubstring("'OwnedWhileOverlapping'") &&
                                            Catch::Matchers::ContainsSubstring("inFlightCount"));
@@ -2265,11 +2269,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: in-flight above the heap'
 {
     // The rings are sized when the heap is initialized; a builder that runs further ahead than the
     // heap's configured slots would otherwise fail later, from BeginExecution inside Execute.
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B2d records the row as a gap, not a pass");
     }
-    RenderGraphBuilder builder(GetRenderDevice(), 3);
+    RenderGraphBuilder builder(GetRendererGraphServices(), 3);
     CHECK_THROWS_WITH(builder.Build(), Catch::Matchers::ContainsSubstring("exceeds the descriptor heap's") &&
                                            Catch::Matchers::ContainsSubstring("execution slots"));
 }
@@ -2283,7 +2287,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a rebuild recreates a res
     // is the build-cost property a per-frame Build() depends on.
     // Device-independent: this case adds no node, so the heap-only graph path is not entered and it
     // runs on CI's heap-less device as well.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     const auto declareTarget = [&builder](VkExtent2D extent, VkFormat format)
     {
         builder.AddResource("ResizeTarget", ImageResourceDesc{.format = format,
@@ -2328,7 +2332,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a rebuild recreates a res
         builder.AddResource("ResizeBuffer", BufferResourceDesc{.count = count,
                                                                .stride = sizeof(uint32_t),
                                                                .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                               .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                               .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                                .lifetime = ResourceLifetime::Persistent});
     };
     declareBuffer(4);
@@ -2353,7 +2357,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a declared resource canno
     // AddResource is the call that makes the graph allocate, so a desc saying Imported contradicts it.
     // Reported at the line that made the mistake rather than at Build, and the message names the call
     // that was meant - the trap is expecting Imported to mean "do not allocate".
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     CHECK_THROWS_WITH(
         builder.AddResource("Contradiction", BufferResourceDesc{.count = 4,
                                                                 .stride = sizeof(uint32_t),
@@ -2377,7 +2381,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a transfer round trip thr
     constexpr uint32_t kExtent = 8;
     constexpr VkDeviceSize kImageBytes = static_cast<VkDeviceSize>(kExtent) * kExtent * 4;
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     const ImageResourceDesc imageDesc{
         .format = VK_FORMAT_R8G8B8A8_UNORM,
         .extent = {kExtent, kExtent},
@@ -2388,7 +2392,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a transfer round trip thr
                         BufferResourceDesc{.count = 1,
                                            .stride = kImageBytes,
                                            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                           .memoryProperties = VMA_MEMORY_USAGE_GPU_ONLY});
+                                           .memoryProperties = GraphMemoryUsage::GpuOnly});
     // TRANSFER_SRC as well as DST: the readback copies out of it, and an aliased transient cannot be
     // mapped through the resource - its memory belongs to the block. A buffer used as a copy source has to
     // say so, which is the declaration-based design doing its job rather than a new restriction.
@@ -2396,7 +2400,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a transfer round trip thr
                         BufferResourceDesc{.count = 1,
                                            .stride = kImageBytes,
                                            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                           .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                           .memoryProperties = GraphMemoryUsage::CpuToGpu});
 
     // 1. Compute writes a known colour into the first image. Existing usage, existing shader; it is here
     //    so the transfer reads something whose value the test knows.
@@ -2500,7 +2504,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a transfer round trip thr
     // has nothing to map. Copy it out the way the other cases do - which also makes this case about
     // content rather than about the transient happening to be host-visible.
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, 4);
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             // The graph does not order the last node against whatever reads it next (finding F4 in the
@@ -2582,7 +2586,7 @@ TEST_CASE("BufferRange: an unusable range is rejected with the reason named", "[
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: specialization constants reach a graphics pipeline",
                  "[RenderGraphBuilder]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the heap-only graph needs it");
     }
@@ -2602,7 +2606,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: specialization constants 
     auto* pQuadIB = GetRenderResourceManager()->GetIndexBuffer<uint32_t>("SpecQuadIndexBuffer", quadIndices);
     const uint32_t nQuadIndexCount = static_cast<uint32_t>(quadIndices.size());
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("SpecOutput", ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
                                                         .extent = {WIDTH, HEIGHT},
                                                         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
@@ -2689,7 +2693,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphExecutor: a multi-segment handover
     REQUIRE(plan.GetSegmentCount() == 2);
     REQUIRE(plan.GetTransferCount() == 1);
 
-    RenderGraphExecutor executor(GetRenderDevice(), 1);
+    RenderGraphExecutor executor(GetRendererDevice(), 1);
 
     // Three executions, not two: each hands out fresh values on the queue timeline, so a reuse that
     // waited on a stale value - or an implementation that reset the counter - shows up as a hang or a
@@ -2716,9 +2720,9 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphExecutor: a timeline wait holds ex
     // unsignalled. Signal the value and it must signal. A dropped wait fails the first check.
     RenderGraphExecutionPlan plan;
     plan.segments = {{QueueType::GRAPHICS, 0, 1}};
-    RenderGraphExecutor executor(GetRenderDevice(), 1);
+    RenderGraphExecutor executor(GetRendererDevice(), 1);
 
-    VkDevice device = GetRenderDevice()->GetDevice();
+    VkDevice device = GetRendererDevice()->GetDevice();
     // The semaphore is caller-owned: the executor's own timelines stay private, so chaining across
     // executions is expressed with a timeline the caller owns and the values it chooses.
     VkSemaphoreTypeCreateInfo typeInfo{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
@@ -2780,8 +2784,8 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphExecutor: signalFence completes si
     multi.segments = {{QueueType::GRAPHICS, 0, 1}, {QueueType::GRAPHICS, 1, 2}};
     multi.transfers = {{0, 1, ResourceHandle("SyntheticHandover"), 0, 1}};
 
-    RenderGraphExecutor executor(GetRenderDevice(), 1);
-    VkDevice device = GetRenderDevice()->GetDevice();
+    RenderGraphExecutor executor(GetRendererDevice(), 1);
+    VkDevice device = GetRendererDevice()->GetDevice();
 
     for (const RenderGraphExecutionPlan& plan : {single, multi})
     {
@@ -2815,7 +2819,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an unreadable shader fail
         REQUIRE(empty.good());
     }
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     RenderGraphNodeCreateInfo node{};
     node.nodeName = "UnreadableShaderNode";
     node.shaderNames = {"teeth_empty"};
@@ -2829,7 +2833,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphExecutor: an empty plan does not w
     // With no segments, resetting the slot fence would leave it unsignalled and the next AcquireSlot
     // on that slot would block on it forever. Reachable only through the executor: the builder returns
     // early on an empty plan, so this is a direct-API contract rather than a graph one.
-    RenderGraphExecutor executor(GetRenderDevice());
+    RenderGraphExecutor executor(GetRendererDevice());
     RenderGraphExecutionPlan empty;
     REQUIRE(empty.GetSegmentCount() == 0);
 
@@ -2854,7 +2858,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphExecutor: in-flight slots are dist
     plan.segments = {{QueueType::GRAPHICS, 0, 1}};
     REQUIRE(plan.GetTransferCount() == 0);
 
-    RenderGraphExecutor executor(GetRenderDevice(), 2);
+    RenderGraphExecutor executor(GetRendererDevice(), 2);
 
     const auto record = [](const RenderGraphExecutor::ExecutionSlot& slot)
     {
@@ -2898,7 +2902,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: in-flight executions get 
     std::vector<RootCapture> captures;
     // Opt in to two slots. Root arenas were the first per-slot state; transients are per slot too now
     // (#40), so this case and the transient cases below exercise independent per-execution arenas.
-    RenderGraphBuilder builder(GetRenderDevice(), 2);
+    RenderGraphBuilder builder(GetRendererGraphServices(), 2);
     builder.AddNode(RenderGraphNodeCreateInfo{
         .nodeName = "RootWriter",
         .queueType = QueueType::COMPUTE,
@@ -2924,7 +2928,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: in-flight executions get 
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: in-flight executions get separate transient arenas",
                  "[RenderGraphBuilder]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the transient descriptors need it");
     }
@@ -2941,13 +2945,13 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: in-flight executions get 
     BufferResource outB(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                         VMA_MEMORY_USAGE_CPU_TO_GPU, kValueCount * sizeof(uint32_t));
 
-    RenderGraphBuilder builder(GetRenderDevice(), 2);
+    RenderGraphBuilder builder(GetRendererGraphServices(), 2);
     builder.AddResource(
         "Scratch", BufferResourceDesc{.count = kValueCount,
                                       .stride = sizeof(uint32_t),
                                       .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                      .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                      .memoryProperties = GraphMemoryUsage::CpuToGpu});
     // The destination is imported so each execution can name a different buffer; the graph binds imports
     // per execution from that slot's ring (#83), so execution 1 keeps A while execution 2 uses B.
     builder.ImportResource("Out", &outA);
@@ -3002,7 +3006,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: in-flight executions get 
     builder.AddDependency("HostWritesScratch", "CopiesScratch");
     builder.Build();
 
-    VkDevice device = GetRenderDevice()->GetDevice();
+    VkDevice device = GetRendererDevice()->GetDevice();
     VkSemaphoreTypeCreateInfo typeInfo{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
     typeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     typeInfo.initialValue = 0;
@@ -3090,7 +3094,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: in-flight executions get 
     // image must be created, planned, bound and viewed independently. No shader: the point is the storage
     // and view lifetime, and this keeps the case runnable wherever a compute queue is.
     std::vector<const IGraphImage*> instances;
-    RenderGraphBuilder builder(GetRenderDevice(), 2);
+    RenderGraphBuilder builder(GetRendererGraphServices(), 2);
     builder.AddResource("Target", ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
                                                     .extent = {WIDTH, HEIGHT},
                                                     .usage = VK_IMAGE_USAGE_STORAGE_BIT});
@@ -3128,14 +3132,14 @@ TEST_CASE_METHOD(GraphicsTestEnv,
     // keeps the arenas a previous execution may still be reading, and a changed one waits for that
     // execution before freeing them. Both halves hold an execution on a timeline value, so "did Build
     // wait?" is decided by whether it returned while the gate was closed, not by a stopwatch.
-    RenderGraphBuilder builder(GetRenderDevice(), 2);
+    RenderGraphBuilder builder(GetRendererGraphServices(), 2);
 
     const auto declareScratch = [&builder](uint64_t count)
     {
         builder.AddResource("Scratch", BufferResourceDesc{.count = count,
                                                           .stride = sizeof(uint32_t),
                                                           .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                          .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                          .memoryProperties = GraphMemoryUsage::CpuToGpu});
     };
     declareScratch(4);
 
@@ -3168,7 +3172,7 @@ TEST_CASE_METHOD(GraphicsTestEnv,
     REQUIRE(pOriginal != nullptr);
     CHECK(pOriginal->GetSize() == 4 * sizeof(uint32_t));
 
-    VkDevice device = GetRenderDevice()->GetDevice();
+    VkDevice device = GetRendererDevice()->GetDevice();
     VkSemaphoreTypeCreateInfo typeInfo{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
     typeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     typeInfo.initialValue = 0;
@@ -3319,7 +3323,7 @@ struct GPUCullingResult
 // graphics pass then issues vkCmdDrawIndexedIndirectCount using the GPU-written count.
 static GPUCullingResult RunGPUCullingScenario(const DrawLists& drawList, const glm::mat4& view, const glm::mat4& proj)
 {
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
 
     // Graph-owned resources.
     builder.AddResource("TriangleOutput",
@@ -3332,14 +3336,14 @@ static GPUCullingResult RunGPUCullingScenario(const DrawLists& drawList, const g
                                                           .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                          .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                          .memoryProperties = GraphMemoryUsage::CpuToGpu});
     // Scene metadata: one entry per submesh that *may* be drawn. This is the only input the
     // CPU produces for the GPU-driven path; culling and command building happen on the GPU.
     builder.AddResource("DrawSources", BufferResourceDesc{.count = 1024,
                                                           .stride = sizeof(DrawSource),
                                                           .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                          .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                          .memoryProperties = GraphMemoryUsage::CpuToGpu});
     // GPU-written, indirect-drawn command list (compacted by the compute pass).
     builder.AddResource(
         "GBuffer draw commands",
@@ -3347,7 +3351,7 @@ static GPUCullingResult RunGPUCullingScenario(const DrawLists& drawList, const g
                            .stride = sizeof(VkDrawIndexedIndirectCommand),
                            .usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                           .memoryProperties = VMA_MEMORY_USAGE_GPU_ONLY});
+                           .memoryProperties = GraphMemoryUsage::GpuOnly});
     // GPU-written atomic counter consumed by vkCmdDrawIndexedIndirectCount (and read back for the test).
     builder.AddResource(
         "DrawCount",
@@ -3356,7 +3360,7 @@ static GPUCullingResult RunGPUCullingScenario(const DrawLists& drawList, const g
                            .usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                           .memoryProperties = VMA_MEMORY_USAGE_GPU_ONLY});
+                           .memoryProperties = GraphMemoryUsage::GpuOnly});
 
     // Imported resources (owned by the mesh / per-obj managers).
     const auto& meshResources = GetMeshResourceManager()->GetMeshVertexResources();
@@ -3610,7 +3614,7 @@ static GPUCullingResult RunGPUCullingScenario(const DrawLists& drawList, const g
     REQUIRE(pDrawCount != nullptr);
 
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, sizeof(uint32_t));
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkBufferCopy copyRegion{};
@@ -3633,7 +3637,7 @@ static GPUCullingResult RunGPUCullingScenario(const DrawLists& drawList, const g
 TEST_CASE_METHOD(GraphicsTestEnvMazdaScene, "RenderGraphBuilder: GPU frustum culling (async compute queue)",
                  "[RenderGraphBuilder][AsyncCompute]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the draw-command pass is heap-converted");
     }
@@ -3980,7 +3984,7 @@ static std::vector<glm::vec4> ReadTargetFloats(const IGraphImage* pTarget, VkIma
     const size_t bufferSize = static_cast<size_t>(extent.width) * extent.height * pixelSize;
 
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, bufferSize);
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -4040,13 +4044,13 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: ray tracing matches raste
         glm::lookAt(glm::vec3(0.0F, 0.0F, 10.0F), glm::vec3(0.0F, 0.0F, 5.0F), glm::vec3(0.0F, 1.0F, 0.0F));
     Arcball camera(proj, view, 0.1F, 100.0F, static_cast<float>(WIDTH), static_cast<float>(HEIGHT));
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
 
     builder.AddResource("RTParityCamera", BufferResourceDesc{.count = 1,
                                                              .stride = sizeof(PerViewData),
                                                              .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                                                       VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                             .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                             .memoryProperties = GraphMemoryUsage::CpuToGpu});
     builder.AddResource("RTParityRasterOutput", ImageResourceDesc{.format = VK_FORMAT_R32G32B32A32_SFLOAT,
                                                                   .extent = {WIDTH, HEIGHT},
                                                                   .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
@@ -4062,7 +4066,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: ray tracing matches raste
                                                                  .stride = sizeof(PerObjData),
                                                                  .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                           VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                                 .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                                 .memoryProperties = GraphMemoryUsage::CpuToGpu});
 
     const auto& meshResources = GetMeshResourceManager()->GetMeshVertexResources();
     builder.ImportResource("MeshVertexBuffer", meshResources.m_pVertexBuffer);
@@ -4249,8 +4253,8 @@ TEST_CASE_METHOD(GraphicsTestEnv,
     // the buffer after the first Build; a second Build with the same handles must leave the corruption in
     // place. A write would replace it with the group handles.
     const VkDeviceSize asDescriptorSize =
-        GetRenderDevice()->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled() || asDescriptorSize != 8)
+        GetRendererDevice()->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled() || asDescriptorSize != 8)
     {
         SKIP("requires the descriptor heap and an 8-byte AS descriptor; this device reports " +
              std::to_string(asDescriptorSize) + " bytes");
@@ -4271,17 +4275,17 @@ TEST_CASE_METHOD(GraphicsTestEnv,
         glm::lookAt(glm::vec3(0.0F, 0.0F, 10.0F), glm::vec3(0.0F, 0.0F, 5.0F), glm::vec3(0.0F, 1.0F, 0.0F));
     Arcball camera(proj, view, 0.1F, 100.0F, static_cast<float>(kExtent), static_cast<float>(kExtent));
 
-    PipelineCache cache(GetRenderDevice());
+    PipelineCache cache(GetRendererDevice());
     RecordingGraphAllocator allocator(*GetGraphAllocator());
     const RenderGraphServices services{
-        .device = GetRenderDevice(), .resourceAllocator = &allocator, .pipelineCache = &cache};
+        .device = GetRendererDevice(), .resourceAllocator = &allocator, .pipelineCache = &cache};
     RenderGraphBuilder builder(services);
 
     builder.AddResource("RTCacheCamera", BufferResourceDesc{.count = 1,
                                                             .stride = sizeof(PerViewData),
                                                             .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                                                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                            .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                            .memoryProperties = GraphMemoryUsage::CpuToGpu});
     builder.AddResource("RTCacheOutput",
                         ImageResourceDesc{.format = VK_FORMAT_R32G32B32A32_SFLOAT,
                                           .extent = {kExtent, kExtent},
@@ -4369,7 +4373,7 @@ TEST_CASE_METHOD(GraphicsTestEnv,
     memset(pSBTBytes, 0xAB, nSBTBytes);
     pSBT->Unmap();
 
-    VkDevice device = GetRenderDevice()->GetDevice();
+    VkDevice device = GetRendererDevice()->GetDevice();
     VkSemaphoreTypeCreateInfo typeInfo{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
     typeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
     typeInfo.initialValue = 0;
@@ -4472,7 +4476,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a node builds a TLAS and 
     VkAccelerationStructureGeometryInstancesDataKHR instancesData{};
     instancesData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
     instancesData.arrayOfPointers = VK_FALSE;
-    instancesData.data.deviceAddress = GetRenderDevice()->GetBufferDeviceAddress(pInstanceBuffer->buffer());
+    instancesData.data.deviceAddress = GetRendererDevice()->GetBufferDeviceAddress(pInstanceBuffer->buffer());
 
     VkAccelerationStructureGeometryKHR geometry{};
     geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
@@ -4490,12 +4494,12 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a node builds a TLAS and 
     uint32_t nInstanceCount = 1;
     VkAccelerationStructureBuildSizesInfoKHR sizes{};
     sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
-    VkExt::vkGetAccelerationStructureBuildSizesKHR(GetRenderDevice()->GetDevice(),
+    VkExt::vkGetAccelerationStructureBuildSizesKHR(GetRendererDevice()->GetDevice(),
                                                    VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo,
                                                    &nInstanceCount, &sizes);
     // Outlives Execute(): the build command reads it on the GPU.
     AccelerationStructureBuffer scratchBuffer(sizes.buildScratchSize);
-    buildInfo.scratchData.deviceAddress = GetRenderDevice()->GetBufferDeviceAddress(scratchBuffer.buffer());
+    buildInfo.scratchData.deviceAddress = GetRendererDevice()->GetBufferDeviceAddress(scratchBuffer.buffer());
 
     VkAccelerationStructureBuildRangeInfoKHR range{nInstanceCount, 0, 0, 0};
     const VkAccelerationStructureBuildRangeInfoKHR* pRange = &range;
@@ -4506,12 +4510,12 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a node builds a TLAS and 
         glm::lookAt(glm::vec3(0.0F, 0.0F, 10.0F), glm::vec3(0.0F, 0.0F, 5.0F), glm::vec3(0.0F, 1.0F, 0.0F));
     Arcball camera(proj, view, 0.1F, 100.0F, static_cast<float>(WIDTH), static_cast<float>(HEIGHT));
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("ASBuildCamera", BufferResourceDesc{.count = 1,
                                                             .stride = sizeof(PerViewData),
                                                             .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                                                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                            .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                            .memoryProperties = GraphMemoryUsage::CpuToGpu});
     builder.AddResource("ASBuildOutput",
                         ImageResourceDesc{.format = VK_FORMAT_R32G32B32A32_SFLOAT,
                                           .extent = {WIDTH, HEIGHT},
@@ -4601,7 +4605,7 @@ TEST_CASE_METHOD(GraphicsTestEnv,
     // model an acceleration structure's queue ownership, and deleting both halves was measured to leave this run
     // green with 0 VUIDs. The barrier itself is asserted device-free in
     // `a queue handover is recorded for every kind that can cross a family`.
-    if (!GetRenderDevice()->IsComputeQueueDedicated())
+    if (!GetRendererDevice()->IsComputeQueueDedicated())
     {
         SKIP(
             "no dedicated compute family: the async build would run on the graphics queue, so there would be no "
@@ -4640,7 +4644,7 @@ TEST_CASE_METHOD(GraphicsTestEnv,
     VkAccelerationStructureGeometryInstancesDataKHR instancesData{};
     instancesData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
     instancesData.arrayOfPointers = VK_FALSE;
-    instancesData.data.deviceAddress = GetRenderDevice()->GetBufferDeviceAddress(pInstanceBuffer->buffer());
+    instancesData.data.deviceAddress = GetRendererDevice()->GetBufferDeviceAddress(pInstanceBuffer->buffer());
 
     VkAccelerationStructureGeometryKHR geometry{};
     geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
@@ -4658,11 +4662,11 @@ TEST_CASE_METHOD(GraphicsTestEnv,
     uint32_t nInstanceCount = 1;
     VkAccelerationStructureBuildSizesInfoKHR sizes{};
     sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
-    VkExt::vkGetAccelerationStructureBuildSizesKHR(GetRenderDevice()->GetDevice(),
+    VkExt::vkGetAccelerationStructureBuildSizesKHR(GetRendererDevice()->GetDevice(),
                                                    VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo,
                                                    &nInstanceCount, &sizes);
     AccelerationStructureBuffer scratchBuffer(sizes.buildScratchSize);
-    buildInfo.scratchData.deviceAddress = GetRenderDevice()->GetBufferDeviceAddress(scratchBuffer.buffer());
+    buildInfo.scratchData.deviceAddress = GetRendererDevice()->GetBufferDeviceAddress(scratchBuffer.buffer());
 
     VkAccelerationStructureBuildRangeInfoKHR range{nInstanceCount, 0, 0, 0};
     const VkAccelerationStructureBuildRangeInfoKHR* pRange = &range;
@@ -4673,12 +4677,12 @@ TEST_CASE_METHOD(GraphicsTestEnv,
         glm::lookAt(glm::vec3(0.0F, 0.0F, 10.0F), glm::vec3(0.0F, 0.0F, 5.0F), glm::vec3(0.0F, 1.0F, 0.0F));
     Arcball camera(proj, view, 0.1F, 100.0F, static_cast<float>(WIDTH), static_cast<float>(HEIGHT));
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("XQCamera", BufferResourceDesc{.count = 1,
                                                        .stride = sizeof(PerViewData),
                                                        .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                                                 VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                       .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                       .memoryProperties = GraphMemoryUsage::CpuToGpu});
     builder.AddResource("XQOutput",
                         ImageResourceDesc{.format = VK_FORMAT_R32G32B32A32_SFLOAT,
                                           .extent = {WIDTH, HEIGHT},
@@ -4779,13 +4783,13 @@ TEST_CASE_METHOD(GraphicsTestEnvMazdaScene, "RenderGraphBuilder: ray tracing mat
     const glm::mat4 view = glm::lookAt(carCenter + glm::vec3(0.0F, 0.0F, 3.5F), carCenter, glm::vec3(0.0F, 1.0F, 0.0F));
     Arcball camera(proj, view, 0.1F, 100.0F, static_cast<float>(WIDTH), static_cast<float>(HEIGHT));
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
 
     builder.AddResource("RTMazdaCamera", BufferResourceDesc{.count = 1,
                                                             .stride = sizeof(PerViewData),
                                                             .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                                                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                            .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                            .memoryProperties = GraphMemoryUsage::CpuToGpu});
     builder.AddResource("RTMazdaRasterOutput", ImageResourceDesc{.format = VK_FORMAT_R32G32B32A32_SFLOAT,
                                                                  .extent = {WIDTH, HEIGHT},
                                                                  .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
@@ -4802,7 +4806,7 @@ TEST_CASE_METHOD(GraphicsTestEnvMazdaScene, "RenderGraphBuilder: ray tracing mat
                                                                   .usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                                                                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                                  .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                                  .memoryProperties = GraphMemoryUsage::CpuToGpu});
 
     const auto& meshResources = GetMeshResourceManager()->GetMeshVertexResources();
     builder.ImportResource("MeshVertexBuffer", meshResources.m_pVertexBuffer);
@@ -5027,7 +5031,7 @@ TEST_CASE("DependencyGraph: rejects invalid edges and stays usable", "[RenderGra
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: schedules nodes without dependency edges",
                  "[RenderGraphBuilder]")
 {
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
 
     int nExecuted = 0;
     for (int i = 0; i < 3; ++i)
@@ -5052,7 +5056,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: schedules nodes without d
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: rejects undeclared resources and GPU->CPU deps",
                  "[RenderGraphBuilder]")
 {
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
 
     // A resource use that was never declared or imported must fail at declaration time.
     REQUIRE_THROWS(builder.AddNode({.nodeName = "Typo",
@@ -5079,13 +5083,13 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the UI pass renders throu
     uint32_t whitePixel = 0xFFFFFFFFu;
     TextureResource* pFont = GetRenderResourceManager()->GetTexture("ui_font_texture", &whitePixel, 1, 1);
     REQUIRE(pFont != nullptr);
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the UI heap pass needs it");
     }
 
     DescriptorHeapService uiHeap;
-    uiHeap.Initialize(GetRenderDevice());
+    uiHeap.Initialize(GetRendererDevice());
     VkSamplerCreateInfo uiSamplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     uiSamplerInfo.magFilter = VK_FILTER_LINEAR;
     uiSamplerInfo.minFilter = VK_FILTER_LINEAR;
@@ -5105,7 +5109,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the UI pass renders throu
     auto* pIndices = GetRenderResourceManager()->GetIndexBuffer("UIIndexBuffer", indices, false);
 
     RenderGraphBuilder builder(RenderGraphServices{
-        .device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator(), .descriptorHeap = &uiHeap});
+        .device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator(), .descriptorHeap = &uiHeap});
     builder.AddResource(
         "UITarget", ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
                                       .extent = {WIDTH, HEIGHT},
@@ -5183,7 +5187,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an imported attachment ma
     // than the new image. The render area must come from the attachment image; taking it from the stored
     // extent produced renderArea 32x24 over a 16x16 view
     // (VUID-VkRenderingInfo-pNext-06079), which is what running helloVulkanRG hit.
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the UI heap pass needs it");
     }
@@ -5192,7 +5196,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an imported attachment ma
     TextureResource* pFont = GetRenderResourceManager()->GetTexture("ui_font_texture_resize", &whitePixel, 1, 1);
     REQUIRE(pFont != nullptr);
     DescriptorHeapService uiHeap;
-    uiHeap.Initialize(GetRenderDevice());
+    uiHeap.Initialize(GetRendererDevice());
     VkSamplerCreateInfo uiSamplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     uiSamplerInfo.magFilter = VK_FILTER_LINEAR;
     uiSamplerInfo.minFilter = VK_FILTER_LINEAR;
@@ -5219,7 +5223,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: an imported attachment ma
     REQUIRE(pSmall != nullptr);
 
     RenderGraphBuilder builder(RenderGraphServices{
-        .device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator(), .descriptorHeap = &uiHeap});
+        .device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator(), .descriptorHeap = &uiHeap});
     builder.ImportResource("Font", pFont);
     builder.ImportResource("UIVertices", pVertices);
     builder.ImportResource("UIIndices", pIndices);
@@ -5296,7 +5300,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: read-write attachment kee
     GetMeshResourceManager()->UploadMeshData();
     const Mesh& quadMesh = GetMeshResourceManager()->GetQuad();
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("Overlay",
                         ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
                                           .extent = {WIDTH, HEIGHT},
@@ -5306,7 +5310,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: read-write attachment kee
                                                             .stride = sizeof(PerViewData),
                                                             .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                                                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                            .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                            .memoryProperties = GraphMemoryUsage::CpuToGpu});
 
     const auto& meshResources = GetMeshResourceManager()->GetMeshVertexResources();
     builder.ImportResource("MeshVertexBuffer", meshResources.m_pVertexBuffer);
@@ -5412,7 +5416,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: CPU node between GPU node
     // callback runs a second time (this counter) and RecordBarriers emits a barrier whose
     // destination access mask is VK_ACCESS_2_HOST_WRITE_BIT, which no GPU stage mask supports
     // (VUID-VkBufferMemoryBarrier2-dstAccessMask-03917).
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("Target",
                         ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
                                           .extent = {WIDTH, HEIGHT},
@@ -5420,7 +5424,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: CPU node between GPU node
     builder.AddResource("CpuData", BufferResourceDesc{.count = 1,
                                                       .stride = 16,
                                                       .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                                      .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                      .memoryProperties = GraphMemoryUsage::CpuToGpu});
 
     int nCpuRuns = 0;
 
@@ -5479,7 +5483,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: two writes to the same at
     GetMeshResourceManager()->UploadMeshData();
     const Mesh& quadMesh = GetMeshResourceManager()->GetQuad();
 
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource(
         "WawTarget", ImageResourceDesc{.format = VK_FORMAT_R16G16B16A16_SFLOAT,
                                        .extent = {WIDTH, HEIGHT},
@@ -5488,7 +5492,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: two writes to the same at
                                                         .stride = sizeof(PerViewData),
                                                         .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
                                                                  VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                        .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                        .memoryProperties = GraphMemoryUsage::CpuToGpu});
     const auto& meshResources = GetMeshResourceManager()->GetMeshVertexResources();
     builder.ImportResource("MeshVertexBuffer", meshResources.m_pVertexBuffer);
     builder.ImportResource("MeshIndexBuffer", meshResources.m_pIndexBuffer);
@@ -5581,11 +5585,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a CPU node's write is vis
     // could not be observed by any device-free test: deleting it left the suite green, measured in the #155 review.
     // The trace is emitted from that same `Execute`, so what it records is what the executed path did - and a
     // barrier whose source is HOST can only appear if the CPU write was recorded.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("Parameters", BufferResourceDesc{.count = 1,
                                                          .stride = 4,
                                                          .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                                         .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU});
+                                                         .memoryProperties = GraphMemoryUsage::CpuToGpu});
     builder.AddNode({.nodeName = "Upload",
                      .queueType = QueueType::CPU,
                      .resourceUses = {{.handle = ResourceHandle("Parameters"),
@@ -5670,7 +5674,7 @@ TEST_CASE_METHOD(GraphicsTestEnv,
     } marker(tool);
 
     RenderGraphBuilder builder(RenderGraphServices{
-        .device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator(), .captureMarker = &marker});
+        .device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator(), .captureMarker = &marker});
     builder.AddResource("Target", ImageResourceDesc{.format = VK_FORMAT_R8G8B8A8_UNORM,
                                                     .extent = {8, 8},
                                                     .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT});
@@ -5697,11 +5701,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the compiled plan renders
     // #56 phase 1 left the diagram renderers reachable only through an execution, because a trace describes one
     // execution. What a reader usually wants from a review is the other question - "what did this compile to" - and it
     // needs no GPU work at all.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("Source", BufferResourceDesc{.count = 1,
                                                      .stride = 4,
                                                      .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                     .memoryProperties = VMA_MEMORY_USAGE_GPU_ONLY});
+                                                     .memoryProperties = GraphMemoryUsage::GpuOnly});
     builder.AddNode({.nodeName = "Fill",
                      .queueType = QueueType::COMPUTE,
                      .async = true,
@@ -5734,7 +5738,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the compiled plan renders
     CHECK(mermaid.find("Fill") != std::string::npos);
     CHECK(mermaid.find("Consume") != std::string::npos);
 
-    const bool bDedicated = GetRenderDevice()->IsComputeQueueDedicated();
+    const bool bDedicated = GetRendererDevice()->IsComputeQueueDedicated();
     if (bDedicated)
     {
         // Cross-family: the plan has a handover, so the edge is labelled with the resource that forces it.
@@ -5766,11 +5770,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the trace labels each exe
     //
     //  C1: `execution` was written to the recorder *before* `Begin` replaced the trace, so every trace carried 0.
     //  N1: the caller's wait is reported on a third path, and deleting that report left the suite green.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("Source", BufferResourceDesc{.count = 1,
                                                      .stride = 4,
                                                      .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                     .memoryProperties = VMA_MEMORY_USAGE_GPU_ONLY});
+                                                     .memoryProperties = GraphMemoryUsage::GpuOnly});
     builder.AddNode({.nodeName = "Fill",
                      .queueType = QueueType::GRAPHICS,
                      .resourceUses = {{.handle = ResourceHandle("Source"),
@@ -5797,7 +5801,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the trace labels each exe
     VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     semaphoreInfo.pNext = &typeInfo;
     VkSemaphore caller = VK_NULL_HANDLE;
-    REQUIRE(vkCreateSemaphore(GetRenderDevice()->GetDevice(), &semaphoreInfo, nullptr, &caller) == VK_SUCCESS);
+    REQUIRE(vkCreateSemaphore(GetRendererDevice()->GetDevice(), &semaphoreInfo, nullptr, &caller) == VK_SUCCESS);
 
     builder.Build();
     builder.Execute(RenderGraphExecuteInfo{.waitSemaphore = caller, .waitValue = 1});
@@ -5819,7 +5823,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the trace labels each exe
         CHECK(wait.reason != TraceWaitReason::Caller);
     }
 
-    vkDestroySemaphore(GetRenderDevice()->GetDevice(), caller, nullptr);
+    vkDestroySemaphore(GetRendererDevice()->GetDevice(), caller, nullptr);
 }
 
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the trace records the segments, signals and waits it submitted",
@@ -5827,11 +5831,11 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the trace records the seg
 {
     // The plan half is device-free (#165); this is the half only the executor can report - the timeline values it
     // hands out. The topology decides how much of it exists, so the case states which branch it took.
-    RenderGraphBuilder builder(GetRenderDevice());
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("Source", BufferResourceDesc{.count = 1,
                                                      .stride = 4,
                                                      .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                                     .memoryProperties = VMA_MEMORY_USAGE_GPU_ONLY});
+                                                     .memoryProperties = GraphMemoryUsage::GpuOnly});
     builder.AddNode({.nodeName = "Fill",
                      .queueType = QueueType::COMPUTE,
                      .async = true,
@@ -5873,7 +5877,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the trace records the seg
     CHECK(captured.signals[0].value >= 1);
     CHECK(captured.signals[1].value >= 1);
 
-    const bool bDedicated = GetRenderDevice()->IsComputeQueueDedicated();
+    const bool bDedicated = GetRendererDevice()->IsComputeQueueDedicated();
     if (bDedicated)
     {
         // Cross-family: the consumer must wait on the producer's value, and the plan records the handover.

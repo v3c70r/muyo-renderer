@@ -4,6 +4,7 @@
 #include <unordered_map>
 
 #include "DrawCommandBuffer.h"
+#include "RenderDeviceHandles.h"
 #include "RenderTargetResource.h"
 #include "StorageImageResource.h"
 #include "SwapchainImageResource.h"
@@ -15,12 +16,12 @@ namespace Muyo
 
 inline bool FormatSupportsOptimalTilingDepthAttachment(VkFormat format)
 {
-    return RenderGraph::FormatSupportsOptimalTilingDepthAttachment(GetRenderDevice()->GetPhysicalDevice(), format);
+    return RenderGraph::FormatSupportsOptimalTilingDepthAttachment(GetRendererDevice()->GetPhysicalDevice(), format);
 }
 
 inline bool FormatSupportsOptimalTilingColorAttachment(VkFormat format)
 {
-    return RenderGraph::FormatSupportsOptimalTilingColorAttachment(GetRenderDevice()->GetPhysicalDevice(), format);
+    return RenderGraph::FormatSupportsOptimalTilingColorAttachment(GetRendererDevice()->GetPhysicalDevice(), format);
 }
 
 /// The usage flags an image of this format is created with, before the caller's own are added.
@@ -36,7 +37,8 @@ inline bool FormatSupportsOptimalTilingColorAttachment(VkFormat format)
 /// @return The flags to create the image with.
 inline VkImageUsageFlags EffectiveImageUsageFlags(VkFormat format, VkImageUsageFlags nAdditionalUsageFlags)
 {
-    return RenderGraph::EffectiveImageUsageFlags(GetRenderDevice()->GetPhysicalDevice(), format, nAdditionalUsageFlags);
+    return RenderGraph::EffectiveImageUsageFlags(GetRendererDevice()->GetPhysicalDevice(), format,
+                                                 nAdditionalUsageFlags);
 }
 
 class RenderResourceManager
