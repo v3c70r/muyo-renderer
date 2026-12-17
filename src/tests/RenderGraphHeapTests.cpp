@@ -26,7 +26,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: a repeated build re
     // specialization values and owns the pipelines, so a second Build must return the same handle and
     // the compiled node must not destroy it. Execute() after that Build proves the handle is still valid:
     // a destroyed cached pipeline is an invalid-handle VUID, not a silent miss.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B2c records the row as a gap, not a pass");
@@ -39,7 +39,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: a repeated build re
                                                                       VMA_MEMORY_USAGE_CPU_TO_GPU);
     REQUIRE(pOut != nullptr);
 
-    RenderGraphBuilder builder(device);
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.ImportResource("PipelineCacheOut", pOut);
     RenderGraphNodeCreateInfo node{.nodeName = "PipelineCacheNode",
                                    .queueType = QueueType::COMPUTE,
@@ -102,7 +102,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: a persistent builde
     // three buffer imports: every Build must reuse the output descriptor and the pipeline while acquiring
     // a descriptor for the newly imported input, and every execution must read the buffer imported for
     // that frame.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B2c-2 records the row as a gap, not a pass");
@@ -124,7 +124,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: a persistent builde
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU);
     REQUIRE(pOutput != nullptr);
 
-    RenderGraphBuilder builder(device);
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.ImportResource("RotatingInput", inputs[0]);
     builder.ImportResource("RotatingOutput", pOutput);
     builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "RotatingCopy",
@@ -182,7 +182,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: an imported binding
     // resource is empty; Execute resolves the current import and acquires a ring descriptor in the
     // execution's own slot, so the first frame keeps writing the first output while the second writes
     // the second. A Build-time binding would send both executions to the first output.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B2d records the row as a gap, not a pass");
@@ -207,7 +207,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: an imported binding
     pOutput1->SetData(&zero, sizeof(zero));
 
     // Two slots so the second execution is recorded and submitted while the first is in flight.
-    RenderGraphBuilder builder(device, 2);
+    RenderGraphBuilder builder(GetRendererGraphServices(), 2);
     builder.ImportResource("PerExecutionInput", pInput);
     builder.ImportResource("PerExecutionOutput", pOutput0);
     builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "PerExecutionCopy",
@@ -261,7 +261,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: an imported binding
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: a compute node uses the descriptor heap with no layout",
                  "[RenderGraphBuilder][DescriptorHeap]")
 {
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B1b records the row as a gap, not a pass");
@@ -362,7 +362,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: repeated builds reu
     // build took two new slots. The buffer region has 256 static slots, so an unchanged graph exhausted
     // it after 128 builds - which is the per-frame Build case B2 exists to make cheap. The cache keys on
     // the descriptor's content, so 140 builds of the same declaration must stay at two slots.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B2b-2 records the row as a gap, not a pass");
@@ -373,18 +373,18 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: repeated builds reu
 
     // Graph-owned, not imported: imported descriptors are bound per execution from the ring (B2d-1),
     // and this test is specifically the static content cache.
-    RenderGraphBuilder builder(device);
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("BuildCacheInput", BufferResourceDesc{.count = 1,
                                                               .stride = sizeof(uint32_t),
                                                               .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                              .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                              .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                               .lifetime = ResourceLifetime::Persistent});
     builder.AddResource("BuildCacheOutput", BufferResourceDesc{.count = 1,
                                                                .stride = sizeof(uint32_t),
                                                                .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                               .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                               .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                                .lifetime = ResourceLifetime::Persistent});
     builder.AddNode(RenderGraphNodeCreateInfo{.nodeName = "BuildCacheCopy",
                                               .queueType = QueueType::COMPUTE,
@@ -423,20 +423,20 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: a recreated resourc
     // The other half of the cache: a graph-owned resource whose declaration changes is recreated by
     // B2a's path, and the slot that named the old resource must be released with it. Without the
     // release, a resize per frame leaks one buffer slot per frame and exhausts the 256-slot region.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B2b-2 records the row as a gap, not a pass");
     }
 
-    RenderGraphBuilder builder(device);
+    RenderGraphBuilder builder(GetRendererGraphServices());
     const auto declare = [&builder](uint64_t count)
     {
         builder.AddResource("RecreatedBuffer", BufferResourceDesc{.count = count,
                                                                   .stride = sizeof(uint32_t),
                                                                   .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                                                  .memoryProperties = VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                                  .memoryProperties = GraphMemoryUsage::CpuToGpu,
                                                                   .lifetime = ResourceLifetime::Persistent});
     };
     declare(4);
@@ -474,13 +474,13 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: repeated builds reu
     // The image half of the content key: view handle, format, extent/view type, subresources and layout.
     // The image region has 256 static slots, so 300 builds of one unchanged storage image would exhaust
     // it without the cache.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B2b-2 records the row as a gap, not a pass");
     }
 
-    RenderGraphBuilder builder(device);
+    RenderGraphBuilder builder(GetRendererGraphServices());
     builder.AddResource("BuildCacheImage",
                         ImageResourceDesc{.format = VK_FORMAT_R8G8B8A8_UNORM,
                                           .extent = {16, 16},

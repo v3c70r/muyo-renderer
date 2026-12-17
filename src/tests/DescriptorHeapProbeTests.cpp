@@ -321,7 +321,7 @@ void TransitionImage(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "DescriptorHeap: the device reports the heap feature and descriptor sizes",
                  "[DescriptorHeap]")
 {
-    Muyo::VkRenderDevice *device = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice *device = Muyo::GetRendererDevice();
     if (!device->IsDescriptorHeapSupported())
     {
         SKIP(
@@ -445,7 +445,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
                  "DescriptorHeap: compute and graphics read image, texel, buffer and sampler through push data",
                  "[DescriptorHeap]")
 {
-    Muyo::VkRenderDevice *device = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice *device = Muyo::GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B0 records the row as a gap, not a pass");
@@ -676,7 +676,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
                  "DescriptorHeap: ray tracing pipeline is null-layout and the AS representation is recorded",
                  "[DescriptorHeap]")
 {
-    Muyo::VkRenderDevice *device = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice *device = Muyo::GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; B0 records the row as a gap, not a pass");

@@ -32,11 +32,11 @@ struct DrawLists;
 struct RenderPipelineFrameResources
 {
     /// The acquired swapchain image; replaces the declaration-time placeholder.
-    const RenderGraph::IGraphResource* pPresent = nullptr;
+    RenderGraph::IGraphResource* pPresent = nullptr;
     VertexBuffer<ImDrawVert>* pUIVertices = nullptr;  ///< This image's UI vertex buffer.
     IndexBuffer* pUIIndices = nullptr;                ///< This image's UI index buffer.
     /// The current environment-map preview; the UI may have reloaded it during BuildFrame.
-    const TextureResource* pEnvMap = nullptr;
+    TextureResource* pEnvMap = nullptr;
 };
 
 /// Everything the pipeline needs at construction. Pointers are borrowed: each must outlive the

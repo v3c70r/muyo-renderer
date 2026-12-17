@@ -26,6 +26,19 @@ when such a change lands, and the renderer's own changes.
 
 ### Changed
 
+- **Muyo moved from `11cb344` to `d636ee7` (22 commits), and the consumer to the injected device/allocator
+  API** (Muyo #324, tracked by Muyo #383). `muyo_device` no longer has a process-wide `VkRenderDevice` or
+  `VkMemoryAllocator`: `helloVulkan` and `GraphicsTestEnv` own one of each, construct
+  `VkGraphResourceAllocator(device, allocator)` directly, and publish the device and memory allocator
+  through the new `src/RenderDeviceHandles.h` for the renderer's resource managers (the fixture also
+  publishes its graph allocator for the test helpers). The explicit
+  `setDebugUtilsObjectName(device, instance, ...)` overload replaces the singleton one. Graph buffer
+  declarations use the VMA-free `GraphMemoryUsage` vocabulary (Muyo #293), `BufferResource` maps its VMA
+  usage for `IGraphBuffer`, and the app's imported resources and `RenderPipelineFrameResources` are
+  mutable because `ImportResource` and `ResolveResource` now are (Muyo #341). The suite's host-written
+  transient case asserts Muyo #366's unshared rule instead of the old aliasing expectation. The remaining
+  changes in the range (PSODesc validation, freed-handle contracts, the removed unused pipeline builders,
+  restored library-side coverage) need no consumer code.
 - **`helloVulkan` split into per-pass files and a render pipeline** (#27). The four graph nodes
   (GBUFFER, LIGHTING, UI, Final) moved out of `src/app/helloVulkan.cpp` into `src/app/Passes/`,
   one file each; `src/app/RenderPipeline.{h,cpp}` assembles them — the graph-only scene buffers,

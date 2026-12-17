@@ -91,11 +91,11 @@ RenderPipeline::RenderPipeline(const RenderGraphServices& services, const Render
     }
     // GPU-only: the table is written once at load and never read back, so it does not need a
     // host-visible allocation.
-    const StorageBuffer<uint32_t>* pMaterialTextureTable = GetRenderResourceManager()->GetStorageBuffer(
+    StorageBuffer<uint32_t>* pMaterialTextureTable = GetRenderResourceManager()->GetStorageBuffer(
         "material texture table", materialTextureTable, /*bAllowReadback=*/false);
-    const StorageBuffer<PerObjData>* pPerObj = GetPerObjResourceManager()->GetPerObjResource();
-    const auto* pLightCount = GetRenderResourceManager()->GetResource<UniformBuffer<uint32_t>>(LIGHT_COUNT);
-    const auto* pLightData = GetRenderResourceManager()->GetResource<StorageBuffer<LightData>>(LIGHT_DATA);
+    StorageBuffer<PerObjData>* pPerObj = GetPerObjResourceManager()->GetPerObjResource();
+    auto* pLightCount = GetRenderResourceManager()->GetResource<UniformBuffer<uint32_t>>(LIGHT_COUNT);
+    auto* pLightData = GetRenderResourceManager()->GetResource<StorageBuffer<LightData>>(LIGHT_DATA);
 
     // The heap fragment stage must not read array-typed struct members (#262), so the host
     // flattens the submesh material indices and the material fields into two scalar-only
@@ -106,9 +106,9 @@ RenderPipeline::RenderPipeline(const RenderGraphServices& services, const Render
     std::vector<GBufferMaterial> gbufferMaterials;
     gbufferMaterials.reserve(materialsCPU.size());
     for (const PBRMaterial& material : materialsCPU) gbufferMaterials.push_back(MakeGBufferMaterial(material));
-    const StorageBuffer<uint32_t>* pSubmeshMaterials = GetRenderResourceManager()->GetStorageBuffer(
+    StorageBuffer<uint32_t>* pSubmeshMaterials = GetRenderResourceManager()->GetStorageBuffer(
         "GBUFFER submesh materials", submeshMaterialIndices, /*bAllowReadback=*/false);
-    const StorageBuffer<GBufferMaterial>* pGBufferMaterials =
+    StorageBuffer<GBufferMaterial>* pGBufferMaterials =
         GetRenderResourceManager()->GetStorageBuffer("GBUFFER materials", gbufferMaterials, /*bAllowReadback=*/false);
     if (pPerObj == nullptr || pSubmeshMaterials == nullptr || pGBufferMaterials == nullptr || pLightCount == nullptr ||
         pLightData == nullptr)

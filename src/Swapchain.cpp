@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "RenderDeviceHandles.h"
 #include "RenderResourceManager.h"
 #include "VkRenderDevice.h"
 
@@ -17,7 +18,7 @@ Swapchain::~Swapchain()
     // non-owning reference here destroys it itself.
     if (m_bOwnsSurface && m_surface != VK_NULL_HANDLE)
     {
-        vkDestroySurfaceKHR(GetRenderDevice()->GetInstance(), m_surface, nullptr);
+        vkDestroySurfaceKHR(GetRendererDevice()->GetInstance(), m_surface, nullptr);
     }
 }
 void Swapchain::CreateSwapchain(const VkSurfaceKHR& surface, const VkSurfaceFormatKHR& surfaceFormat,
@@ -123,11 +124,11 @@ void Swapchain::CreateSwapchain(const VkSurfaceKHR& surface, const VkSurfaceForm
     createInfo.clipped = VK_TRUE;
     createInfo.oldSwapchain = VK_NULL_HANDLE;
 
-    VK_ASSERT(vkCreateSwapchainKHR(GetRenderDevice()->GetDevice(), &createInfo, nullptr, &m_swapchain));
+    VK_ASSERT(vkCreateSwapchainKHR(GetRendererDevice()->GetDevice(), &createInfo, nullptr, &m_swapchain));
 
     // Get swap chain images;
     uint32_t imageCount = 0;
-    VK_ASSERT(vkGetSwapchainImagesKHR(GetRenderDevice()->GetDevice(), m_swapchain, &imageCount, nullptr));
+    VK_ASSERT(vkGetSwapchainImagesKHR(GetRendererDevice()->GetDevice(), m_swapchain, &imageCount, nullptr));
     // Names are generated from the count the driver returned, not a fixed list: `minImageCount` is a
     // minimum, so it may hand back more than requested.
     m_swapchainResourceNames.clear();
@@ -138,7 +139,7 @@ void Swapchain::CreateSwapchain(const VkSurfaceKHR& surface, const VkSurfaceForm
     }
     m_swapchainImages.resize(imageCount);
     VK_ASSERT(
-        vkGetSwapchainImagesKHR(GetRenderDevice()->GetDevice(), m_swapchain, &imageCount, m_swapchainImages.data()));
+        vkGetSwapchainImagesKHR(GetRendererDevice()->GetDevice(), m_swapchain, &imageCount, m_swapchainImages.data()));
     m_swapchainImageResources.resize(imageCount);
     m_swapchainImageViews.resize(imageCount);
     // Create swapchain image views
@@ -153,7 +154,7 @@ void Swapchain::CreateSwapchain(const VkSurfaceKHR& surface, const VkSurfaceForm
 void Swapchain::DestroySwapchain()
 {
     // Wait for all swapchain images are consumed ?? Is it safe?
-    vkDeviceWaitIdle(GetRenderDevice()->GetDevice());
+    vkDeviceWaitIdle(GetRendererDevice()->GetDevice());
 
     for (size_t i = 0; i < m_swapchainImageResources.size(); i++)
     {
@@ -162,13 +163,13 @@ void Swapchain::DestroySwapchain()
     m_swapchainImageResources.clear();
     m_swapchainImages.clear();
     m_swapchainImageViews.clear();
-    vkDestroySwapchainKHR(GetRenderDevice()->GetDevice(), m_swapchain, nullptr);
+    vkDestroySwapchainKHR(GetRendererDevice()->GetDevice(), m_swapchain, nullptr);
     m_swapchain = VK_NULL_HANDLE;
 }
 
 VkResult Swapchain::AcquireNextImage(VkSemaphore semaphore, uint32_t& outImageIndex)
 {
-    return vkAcquireNextImageKHR(GetRenderDevice()->GetDevice(), m_swapchain, std::numeric_limits<uint64_t>::max(),
+    return vkAcquireNextImageKHR(GetRendererDevice()->GetDevice(), m_swapchain, std::numeric_limits<uint64_t>::max(),
                                  semaphore, VK_NULL_HANDLE, &outImageIndex);
 }
 
@@ -182,21 +183,22 @@ uint32_t Swapchain::GetNextImage(VkSemaphore& semaphore)
 Swapchain::SwapchainSupportDetails Swapchain::QuerySwapchainSupport()
 {
     Swapchain::SwapchainSupportDetails details;
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GetRenderDevice()->GetPhysicalDevice(), m_surface, &details.capabilities);
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(GetRendererDevice()->GetPhysicalDevice(), m_surface,
+                                              &details.capabilities);
 
     uint32_t formatCount = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(GetRenderDevice()->GetPhysicalDevice(), m_surface, &formatCount, nullptr);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(GetRendererDevice()->GetPhysicalDevice(), m_surface, &formatCount, nullptr);
     if (formatCount == 0) throw std::runtime_error("Swapchain: the surface reports no supported formats.");
     details.formats.resize(formatCount);
-    vkGetPhysicalDeviceSurfaceFormatsKHR(GetRenderDevice()->GetPhysicalDevice(), m_surface, &formatCount,
+    vkGetPhysicalDeviceSurfaceFormatsKHR(GetRendererDevice()->GetPhysicalDevice(), m_surface, &formatCount,
                                          details.formats.data());
 
     uint32_t presentCount = 0;
-    vkGetPhysicalDeviceSurfacePresentModesKHR(GetRenderDevice()->GetPhysicalDevice(), m_surface, &presentCount,
+    vkGetPhysicalDeviceSurfacePresentModesKHR(GetRendererDevice()->GetPhysicalDevice(), m_surface, &presentCount,
                                               nullptr);
     if (presentCount == 0) throw std::runtime_error("Swapchain: the surface reports no supported present modes.");
     details.presentModes.resize(presentCount);
-    vkGetPhysicalDeviceSurfacePresentModesKHR(GetRenderDevice()->GetPhysicalDevice(), m_surface, &presentCount,
+    vkGetPhysicalDeviceSurfacePresentModesKHR(GetRendererDevice()->GetPhysicalDevice(), m_surface, &presentCount,
                                               details.presentModes.data());
 
     return details;

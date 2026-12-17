@@ -45,13 +45,15 @@ VkLayerProperties MakeLayer(const char* sName)
     return properties;
 }
 
-/// Owns the process-wide device for the duration of a test case.
+/// Owns a device for the duration of a test case.
 ///
-/// A failed `REQUIRE` unwinds out of the case, so cleanup written after the assertions would not run and
-/// the singleton would stay initialized for every later fixture. A destructor runs on both paths.
+/// Muyo #324 removed the process-wide device; a test that needs one outside the fixture owns it here. A
+/// failed `REQUIRE` unwinds out of the case, so cleanup written after the assertions would not run; a
+/// destructor runs on both paths.
 struct ScopedDeviceLifetime
 {
-    Muyo::VkRenderDevice* pDevice = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice device;
+    Muyo::VkRenderDevice* pDevice = &device;
 
     ~ScopedDeviceLifetime()
     {
@@ -63,8 +65,8 @@ struct ScopedDeviceLifetime
 /// A device the test owns, created the way a library client creates one, with the teardown a failed
 /// assertion must still perform.
 ///
-/// Deliberately not `GetRenderDevice()`: the client-device cases below are about a device the
-/// process-wide singleton does not know about (#274, #276).
+/// Deliberately not the fixture's device: the client-device cases below are about a device the renderer's
+/// published handles do not know about (#274, #276).
 struct ClientDevice
 {
     Muyo::VkRenderDevice device;
@@ -184,7 +186,7 @@ struct ClientDeviceForMarkers : ClientDevice
 
 TEST_CASE("VkRenderDevice: validation is opt-in and a headless device works without it", "[RenderDevice]")
 {
-    // #58. Every consumer used to pay for validation: `GetRenderDevice()` returned a
+    // #58. Every consumer used to pay for validation: `GetRendererDevice()` returned a
     // `VkDebugRenderDevice` whose `Initialize` appended `VK_LAYER_KHRONOS_validation` and
     // `VK_EXT_debug_utils`, then created a messenger. A library client cannot opt out of that, and an
     // inference service pays for a layer it did not ask for.
@@ -195,7 +197,7 @@ TEST_CASE("VkRenderDevice: validation is opt-in and a headless device works with
     // the test goes red). The device is real rather than a mock because the policy is about what
     // `vkCreateInstance` was asked for.
     ScopedDeviceLifetime lifetime;
-    Muyo::VkRenderDevice* pDevice = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice* pDevice = lifetime.pDevice;
 
     pDevice->Initialize({}, {});
     // CHECK(!x), not CHECK_FALSE(x): Catch2's CHECK_FALSE expands through a flag OR that the
@@ -222,7 +224,7 @@ TEST_CASE("VkRenderDevice: Initialize and Unintialize refuse to destroy a live i
     // and both halves are checked here: Initialize refuses a live instance without touching it, and
     // Unintialize refuses a live logical device.
     ScopedDeviceLifetime lifetime;
-    Muyo::VkRenderDevice* pDevice = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice* pDevice = lifetime.pDevice;
 
     Muyo::InitializeDeviceWithValidation(pDevice, {});
     REQUIRE(pDevice->GetInstance() != VK_NULL_HANDLE);
@@ -255,12 +257,10 @@ TEST_CASE("VkRenderDevice: Initialize and Unintialize refuse to destroy a live i
 TEST_CASE("GraphicsTestEnv: a constructor throw tears down what it created", "[RenderDevice]")
 {
     // #278. The whole fixture setup runs in the constructor, so a throw after the instance, surface or
-    // device exists used to skip the destructor. The next fixture's `Initialize` then refused the live
-    // instance, turning one device-capability failure into a failure of every later case. The two seams
-    // below force the partial states that matter: `CreateDevice` throws (instance and surface exist, no
-    // device), and the constructor throws once the device exists but before any pool or manager.
+    // device exists would skip the destructor and leak the instance. The two seams below force the partial
+    // states that matter: `CreateDevice` throws (instance and surface exist, no device), and the
+    // constructor throws once the device exists but before any pool or manager.
     using ConstructionFailure = Muyo::GraphicsTestEnv::ConstructionFailure;
-    Muyo::VkRenderDevice* pDevice = Muyo::GetRenderDevice();
 
     SECTION("CreateDevice throws: the instance and its surface are torn down")
     {
@@ -273,21 +273,22 @@ TEST_CASE("GraphicsTestEnv: a constructor throw tears down what it created", "[R
         CHECK_THROWS_AS(Muyo::GraphicsTestEnv(), std::runtime_error);
     }
 
-    // Nothing is left live. The surface matters twice: leaking it would leave the instance as live as it
-    // was, and destroying the instance while the surface exists is invalid usage
-    // (VUID-vkDestroyInstance-instance-00629), which the validation callback aborts on.
-    CHECK(pDevice->GetDevice() == VK_NULL_HANDLE);
-    CHECK(pDevice->GetInstance() == VK_NULL_HANDLE);
-    CHECK(pDevice->GetPhysicalDevice() == VK_NULL_HANDLE);
+    // Nothing is left published. The fixture's teardown runs the same destroy order on both failure seams,
+    // and it clears these handles only after the device and allocator are finished; a leak that skipped
+    // teardown would leave them set.
+    CHECK(Muyo::GetRendererDevice() == nullptr);
+    CHECK(Muyo::GetRendererMemoryAllocator() == nullptr);
+    CHECK(Muyo::GetRendererGraphAllocator() == nullptr);
 
     // The next fixture's construction is the call that used to fail with "called on an initialized
     // device". A full environment built and destroyed afterwards is the proof, not a flag reset.
     {
         Muyo::GraphicsTestEnv env;
-        CHECK(pDevice->GetDevice() != VK_NULL_HANDLE);
-        CHECK(pDevice->GetInstance() != VK_NULL_HANDLE);
+        CHECK(Muyo::GetRendererDevice() != nullptr);
+        CHECK(Muyo::GetRendererDevice()->GetDevice() != VK_NULL_HANDLE);
+        CHECK(Muyo::GetRendererDevice()->GetInstance() != VK_NULL_HANDLE);
     }
-    CHECK(pDevice->GetInstance() == VK_NULL_HANDLE);
+    CHECK(Muyo::GetRendererDevice() == nullptr);
 }
 
 TEST_CASE("VkRenderDevice: an unavailable layer or instance extension fails at Initialize", "[RenderDevice]")
@@ -360,7 +361,7 @@ TEST_CASE("VkRenderDevice: a caller-supplied mesh-shader chain still reaches the
     // it itself. A device without the extension skips with its reason; the claim is about the filter, not
     // about this machine.
     ScopedDeviceLifetime lifetime;
-    Muyo::VkRenderDevice* pDevice = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice* pDevice = lifetime.pDevice;
     Muyo::InitializeDeviceWithValidation(pDevice, {});
 
     const VkPhysicalDevice physicalDevice = pDevice->GetPhysicalDevice();
@@ -401,7 +402,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "VkRenderDevice: the cooperative-matrix 
     // #63. The query reads two things and either can be wrong in a way that still compiles: reading the
     // wrong feature struct, or treating the extension as sufficient when the feature is what gates it. So
     // the answer is compared against the device's own extension list rather than trusted.
-    Muyo::VkRenderDevice* pDevice = Muyo::GetRenderDevice();
+    Muyo::VkRenderDevice* pDevice = Muyo::GetRendererDevice();
 
     // #157: on some drivers the pinned device stops being enumerated after enough instance re-creations and
     // PickPhysicalDevice falls back to enumeration order, so the run continues on a different device. This
@@ -479,9 +480,9 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
         createInfo.pCode = spirv.data();
 
         VkShaderModule shaderModule = VK_NULL_HANDLE;
-        REQUIRE(vkCreateShaderModule(Muyo::GetRenderDevice()->GetDevice(), &createInfo, nullptr, &shaderModule) ==
+        REQUIRE(vkCreateShaderModule(Muyo::GetRendererDevice()->GetDevice(), &createInfo, nullptr, &shaderModule) ==
                 VK_SUCCESS);
-        vkDestroyShaderModule(Muyo::GetRenderDevice()->GetDevice(), shaderModule, nullptr);
+        vkDestroyShaderModule(Muyo::GetRendererDevice()->GetDevice(), shaderModule, nullptr);
     }
 }
 
@@ -498,8 +499,8 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "VkMemoryAllocator: several resources al
     // by trying the other one - the validation layer accepted both on this driver and layer version, so
     // this run does *not* settle which is required, and the claim here is only that the conservative order
     // is the one the memory's own contract implies.
-    auto* pAllocator = Muyo::GetMemoryAllocator();
-    VkDevice device = Muyo::GetRenderDevice()->GetDevice();
+    auto* pAllocator = Muyo::GetRendererMemoryAllocator();
+    VkDevice device = Muyo::GetRendererDevice()->GetDevice();
     REQUIRE(pAllocator != nullptr);
 
     const auto alignUp = [](VkDeviceSize nValue, VkDeviceSize nAlignment)
@@ -561,7 +562,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "VkMemoryAllocator: several resources al
     // And the *bindings* are where the offsets say, which the mapped pointers above cannot show: a write
     // through a buffer is the only way to observe what a VkBuffer is bound to. B's fill must land at B's
     // offset and leave A's word alone - bind B at zero instead and this is the check that fails.
-    Muyo::GetRenderDevice()->ExecuteImmediateCommand(
+    Muyo::GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             vkCmdFillBuffer(cmdBuf, bufferB, 0, sizeof(uint32_t), 0xB2B2B2B2);
@@ -589,7 +590,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "VkMemoryAllocator: several resources al
 
     // Overlapping: a write through the alias lands on A's bytes, which is what makes this aliasing rather
     // than suballocation - and why the live ranges, not the offsets, are what keeps it legal.
-    Muyo::GetRenderDevice()->ExecuteImmediateCommand(
+    Muyo::GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             vkCmdFillBuffer(cmdBuf, aliasOfA, 0, sizeof(uint32_t), 0xC3C3C3C3);
@@ -624,18 +625,12 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "VkMemoryAllocator: several resources al
     CHECK(block == nullptr);
 }
 
-TEST_CASE("VkRenderDevice: debug markers label the device passed in, not the singleton", "[RenderDevice]")
+TEST_CASE("VkRenderDevice: debug markers label the device passed in", "[RenderDevice]")
 {
-    // #274. `beginMarker`/`endMarker` used to resolve `GetRenderDevice()->GetDevice()`. With the singleton
-    // uninitialized that is VK_NULL_HANDLE, so `vkGetDeviceProcAddr` returns null and the label is silently
-    // never recorded; with a different live device it labels the wrong one. This test makes the label
-    // observable through the validation layer, which reports the open command-buffer labels with an error
-    // raised inside the scope. On the old code the capture records no label and the CHECK below fails.
-    //
-    // The singleton is required to be uninitialized because that is what makes the old path a no-op rather
-    // than a call into some other test's device. Every preceding case tears its device down, so this holds
-    // whether the binary is run whole or through ctest one case at a time.
-    REQUIRE(Muyo::GetRenderDevice()->GetDevice() == VK_NULL_HANDLE);
+    // #274. `beginMarker`/`endMarker` used to resolve a process-wide device; they now take the owning
+    // `VkDevice` explicitly. This test makes the label observable through the validation layer, which
+    // reports the open command-buffer labels with an error raised inside the scope. A helper that resolved
+    // any other device would record no label and the CHECK below would fail.
 
     ClientDeviceForMarkers client;
 
@@ -660,12 +655,8 @@ TEST_CASE("VkRenderDevice: debug markers label the device passed in, not the sin
 
 TEST_CASE("VkRenderDevice: CreateShaderModule creates the module on the device passed in", "[RenderDevice]")
 {
-    // #276. The old helper called `vkCreateShaderModule(GetRenderDevice()->GetDevice(), ...)`. With the
-    // singleton uninitialized that device is VK_NULL_HANDLE, which the loader rejects before the driver is
-    // reached (and VK_ASSERT would abort on any error result), so a client-constructed device could not
-    // create a module at all. Passing this test requires the module to have been created on the device
-    // given to the helper; the destroy below uses that same device.
-    REQUIRE(Muyo::GetRenderDevice()->GetDevice() == VK_NULL_HANDLE);
+    // #276. The old helper called `vkCreateShaderModule` on a process-wide device. It now creates the
+    // module on the device given to the helper; the destroy below uses that same device.
 
     ClientDevice client;
     const std::vector<char> code = Muyo::ReadSpv("shaders/linearizeDepth.comp.spv");

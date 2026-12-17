@@ -80,7 +80,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: two builders share 
     // declaration returns a different one, and destroying the first builder does not invalidate the
     // second's pipeline. The Execute() after the first builder's scope is the teeth: a pipeline the
     // first builder destroyed is an invalid-handle VUID, not a silent miss.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the shared pipeline cache records this row as a gap");
@@ -151,7 +151,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "PipelineCache: serialized data round-tr
     // the process boundary it models. A fresh PipelineCache starts with the driver data loaded and no
     // VkPipeline handles (they are process-local); building the same declaration inserts one entry and a
     // second Build hits it rather than inserting a second.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the serialized-cache case records this row as a gap");

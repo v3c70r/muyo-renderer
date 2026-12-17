@@ -5,6 +5,7 @@
 #include "Debug/ScopedMarker.h"
 #include "Geometry.h"
 #include "MeshResourceManager.h"
+#include "RenderDeviceHandles.h"
 #include "Scene.h"
 #include "VkExtFuncsLoader.h"
 
@@ -34,12 +35,12 @@ AccelerationStructure* RayTracingSceneManager::BuildBLASfromNode(const SceneNode
         triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         // Vertex data
         triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-        triangles.vertexData.deviceAddress = GetRenderDevice()->GetBufferDeviceAddress(vertexBuffer);
+        triangles.vertexData.deviceAddress = GetRendererDevice()->GetBufferDeviceAddress(vertexBuffer);
         // Index data
         triangles.vertexStride = sizeof(Vertex);
         triangles.indexType = VK_INDEX_TYPE_UINT32;
         triangles.indexData.deviceAddress =
-            GetRenderDevice()->GetBufferDeviceAddress(indexBuffer) + nIndexOffset * sizeof(uint32_t);
+            GetRendererDevice()->GetBufferDeviceAddress(indexBuffer) + nIndexOffset * sizeof(uint32_t);
         // misc
         triangles.transformData = {};
         triangles.maxVertex = mesh.m_nVertexOffset + mesh.m_nVertexCount;
@@ -97,7 +98,7 @@ AccelerationStructure* RayTracingSceneManager::BuildBLAS(
         {}                                                                 // scratchData
     };
 
-    VkExt::vkGetAccelerationStructureBuildSizesKHR(GetRenderDevice()->GetDevice(),
+    VkExt::vkGetAccelerationStructureBuildSizesKHR(GetRendererDevice()->GetDevice(),
                                                    VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &geometryBuildInfo,
                                                    vPrimCounts.data(), &sizeInfo);
 
@@ -106,7 +107,7 @@ AccelerationStructure* RayTracingSceneManager::BuildBLAS(
     geometryBuildInfo.dstAccelerationStructure = pAccelerationStructure->GetAccelerationStructure();
 
     AccelerationStructureBuffer scratchBuffer(sizeInfo.buildScratchSize);
-    geometryBuildInfo.scratchData.deviceAddress = GetRenderDevice()->GetBufferDeviceAddress(scratchBuffer.buffer());
+    geometryBuildInfo.scratchData.deviceAddress = GetRendererDevice()->GetBufferDeviceAddress(scratchBuffer.buffer());
 
     // Build range info: one entry per geometry, in declaration order.
     std::vector<VkAccelerationStructureBuildRangeInfoKHR> vBuildRanges;
@@ -125,10 +126,10 @@ AccelerationStructure* RayTracingSceneManager::BuildBLAS(
         vpBuildOffsets.push_back(&rangeInfo);
     }
 
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
-            SCOPED_MARKER(GetRenderDevice()->GetDevice(), cmdBuf, "[RT] Build Acceleration Struct " + sName);
+            SCOPED_MARKER(GetRendererDevice()->GetDevice(), cmdBuf, "[RT] Build Acceleration Struct " + sName);
             VkExt::vkCmdBuildAccelerationStructuresKHR(cmdBuf, 1, &geometryBuildInfo, vpBuildOffsets.data());
 
             VkMemoryBarrier2 barrier = {};
@@ -150,9 +151,9 @@ AccelerationStructure* RayTracingSceneManager::BuildSceneFromMeshes(const std::v
 {
     const MeshVertexResources& vertexResource = GetMeshResourceManager()->GetMeshVertexResources();
     const VkDeviceAddress vertexBufferAddress =
-        GetRenderDevice()->GetBufferDeviceAddress(vertexResource.m_pVertexBuffer->buffer());
+        GetRendererDevice()->GetBufferDeviceAddress(vertexResource.m_pVertexBuffer->buffer());
     const VkDeviceAddress indexBufferAddress =
-        GetRenderDevice()->GetBufferDeviceAddress(vertexResource.m_pIndexBuffer->buffer());
+        GetRendererDevice()->GetBufferDeviceAddress(vertexResource.m_pIndexBuffer->buffer());
 
     std::vector<VkAccelerationStructureInstanceKHR> vInstances;
     vInstances.reserve(instances.size());
@@ -199,7 +200,7 @@ AccelerationStructure* RayTracingSceneManager::BuildTLAS(
     uint32_t nBufferSize = sizeof(VkAccelerationStructureInstanceKHR) * vInstances.size();
     AccelerationStructureBuffer* instanceBuffer =
         GetRenderResourceManager()->GetAccelerationStructureBuffer(TLAS_BUFFER_NAME, vInstances.data(), nBufferSize);
-    VkDeviceAddress instanceAddress = GetRenderDevice()->GetBufferDeviceAddress(instanceBuffer->buffer());
+    VkDeviceAddress instanceAddress = GetRendererDevice()->GetBufferDeviceAddress(instanceBuffer->buffer());
 
     VkAccelerationStructureGeometryInstancesDataKHR instancesDataVk = {};
     instancesDataVk.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
@@ -223,7 +224,7 @@ AccelerationStructure* RayTracingSceneManager::BuildTLAS(
     uint32_t nCount = (uint32_t)vInstances.size();
     VkAccelerationStructureBuildSizesInfoKHR sizeInfo = {};
     sizeInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
-    VkExt::vkGetAccelerationStructureBuildSizesKHR(GetRenderDevice()->GetDevice(),
+    VkExt::vkGetAccelerationStructureBuildSizesKHR(GetRendererDevice()->GetDevice(),
                                                    VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo, &nCount,
                                                    &sizeInfo);
 
@@ -233,7 +234,7 @@ AccelerationStructure* RayTracingSceneManager::BuildTLAS(
 
     // Allocate scratch size to build the structure
     AccelerationStructureBuffer scratchBuffer(sizeInfo.buildScratchSize);
-    VkDeviceAddress scratchAddress = GetRenderDevice()->GetBufferDeviceAddress(scratchBuffer.buffer());
+    VkDeviceAddress scratchAddress = GetRendererDevice()->GetBufferDeviceAddress(scratchBuffer.buffer());
     buildInfo.srcAccelerationStructure = VK_NULL_HANDLE;
     buildInfo.dstAccelerationStructure = pTLAS->GetAccelerationStructure();
     buildInfo.scratchData.deviceAddress = scratchAddress;
@@ -243,10 +244,10 @@ AccelerationStructure* RayTracingSceneManager::BuildTLAS(
     const VkAccelerationStructureBuildRangeInfoKHR* pBuildOffsetInfo = &buildOffsetInfo;
 
     // Build the TLAS
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
-            SCOPED_MARKER(GetRenderDevice()->GetDevice(), cmdBuf, "Buld TLAS");
+            SCOPED_MARKER(GetRendererDevice()->GetDevice(), cmdBuf, "Buld TLAS");
             VkExt::vkCmdBuildAccelerationStructuresKHR(cmdBuf, 1, &buildInfo, &pBuildOffsetInfo);
         });
 

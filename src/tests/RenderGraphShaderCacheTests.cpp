@@ -90,7 +90,7 @@ TEST_CASE("ShaderCache: a null device is rejected", "[ShaderCache]")
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: two builders reuse one shader module",
                  "[RenderGraphBuilder][ShaderCache][DescriptorHeap]")
 {
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the shader cache cases record this row as a gap");
@@ -165,7 +165,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "ShaderCache: a shader can be supplied f
     // exist under `shaders/`, so nothing here can succeed through the file path. The words come from the
     // non-heap variant: this case must run on a device without `shaderUntypedPointers` too (CI's
     // llvmpipe), and creating a module from heap SPIR-V there is a validation error.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     const std::vector<uint32_t> words =
         Muyo::ReadSpirvFile(std::filesystem::path("shaders") / "testSpecConstant.comp.slang.spv");
     REQUIRE(!words.empty());
@@ -194,7 +194,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: a shader can be sup
     // The teeth case for #292, at the builder level. `memoryOnly.comp.heap` has no `.spv` under `shaders/`,
     // so both builder paths below can only succeed by asking the provider. With the provider reverted to
     // the old file-only path, AddNode throws "Failed to open file" (the recorded teeth run).
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     if (!device->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the builder shader-source case records this row as a gap");
@@ -250,7 +250,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "RenderGraphBuilder: a shader can be sup
 
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "ShaderCache: a non-default search path is used", "[ShaderCache]")
 {
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     const std::filesystem::path searchPath = std::filesystem::temp_directory_path() / "muyo-rg-shader-source-test";
     std::error_code ec;
     std::filesystem::remove_all(searchPath, ec);
@@ -291,7 +291,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "ShaderCache: the default file source lo
     // path that must keep working. The explicit `FileShaderSourceProvider()` is checked to be the same
     // lookup, so a host that constructs one to change nothing still gets nothing different. The
     // non-heap variant keeps this case runnable on a device without `shaderUntypedPointers`.
-    VkRenderDevice* device = GetRenderDevice();
+    VkRenderDevice* device = GetRendererDevice();
     const std::vector<uint32_t> expected =
         Muyo::ReadSpirvFile(std::filesystem::path("shaders") / "testSpecConstant.comp.slang.spv");
     REQUIRE(!expected.empty());

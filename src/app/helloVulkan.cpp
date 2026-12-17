@@ -196,11 +196,11 @@ std::vector<const char *> GetRequiredDeviceExtensions()
 
 void cleanup()
 {
-    GetRenderDevice()->DestroyCommandPools();
+    GetRendererDevice()->DestroyCommandPools();
     GetRenderResourceManager()->Unintialize();
-    GetMemoryAllocator()->Unintialize();
-    GetRenderDevice()->DestroyDevice();
-    GetRenderDevice()->Unintialize();
+    GetRendererMemoryAllocator()->Unintialize();
+    GetRendererDevice()->DestroyDevice();
+    GetRendererDevice()->Unintialize();
     Window::Uninitialize();
 }
 
@@ -216,6 +216,12 @@ int main(int argc, char **argv)
                   << "  textures are resolved relative to the .gltf." << std::endl;
         return 1;
     }
+    // Muyo #324 removed the process-wide device and allocator: this host owns both and publishes them
+    // through the renderer's handles for the source, swapchain and resource managers that consume them.
+    VkRenderDevice device;
+    VkMemoryAllocator memoryAllocator;
+    SetRendererDevice(&device);
+    SetRendererMemoryAllocator(&memoryAllocator);
     // Load mesh into memory
     if (!Window::Initialize("hello Vulkan", WIDTH, HEIGHT)) return -1;
 
@@ -223,11 +229,11 @@ int main(int argc, char **argv)
     std::vector<const char *> vInstanceExtensions = GetRequiredInstanceExtensions();
     // Host policy: this app opts in to validation and the debug messenger (#58). The device itself
     // appends neither layer nor extension.
-    InitializeDeviceWithValidation(GetRenderDevice(), vInstanceExtensions);
-    VkExt::LoadInstanceFunctions(GetRenderDevice()->GetInstance());
+    InitializeDeviceWithValidation(&device, vInstanceExtensions);
+    VkExt::LoadInstanceFunctions(device.GetInstance());
 
     // Create swapchain
-    VkSurfaceKHR surface = Window::GetVulkanSurface(GetRenderDevice()->GetInstance());
+    VkSurfaceKHR surface = Window::GetVulkanSurface(device.GetInstance());
 
     // Create device
     // Included in features12
@@ -244,19 +250,19 @@ int main(int argc, char **argv)
 
     std::vector<void *> features;
     // features.push_back(&bufferDeviceAddressFeatrues);
-    if (GetRenderDevice()->IsRayTracingSupported())
+    if (device.IsRayTracingSupported())
     {
         features.push_back(&rayTracingFeature);
         features.push_back(&accStructFeature);
     }
 
-    GetRenderDevice()->CreateDevice(GetRequiredDeviceExtensions(),  // Extensions
-                                    std::vector<const char *>(),    // Layers
-                                    &surface, features);
+    device.CreateDevice(GetRequiredDeviceExtensions(),  // Extensions
+                        std::vector<const char *>(),    // Layers
+                        &surface, features);
 
-    GetMemoryAllocator()->Initalize(GetRenderDevice());
+    memoryAllocator.Initalize(&device);
 
-    GetRenderDevice()->CreateCommandPools();
+    device.CreateCommandPools();
 
     // Initialize managers
     GetSamplerManager()->createSamplers();
@@ -319,7 +325,7 @@ int main(int argc, char **argv)
             swapchain.CreateSwapchain(
                 surface, kSwapchainFormat, kPresentMode, kImagesInFlight, /*bOwnSurface=*/false,
                 VkExtent2D{static_cast<uint32_t>(initialWidth), static_cast<uint32_t>(initialHeight)});
-            FrameSync frameSync(GetRenderDevice(), &swapchain, kImagesInFlight);
+            FrameSync frameSync(&device, &swapchain, kImagesInFlight);
 
             // The debug UI is host-side: the overlay owns the ImGui context, the pages and the font
             // texture; the UI graph node composites its draw data.
@@ -371,7 +377,7 @@ int main(int argc, char **argv)
             const auto &sceneTextures = GetTextureResourceManager()->GetTextures();
             const uint32_t imageSlots = std::max(256u, static_cast<uint32_t>(sceneTextures.size()) + 16u);
             DescriptorHeapService heap;
-            heap.Initialize(GetRenderDevice(),
+            heap.Initialize(&device,
                             DescriptorHeapService::Config{.imageSlots = imageSlots, .inFlightCount = kImagesInFlight});
             // Match the legacy UI's SAMPLER_1_MIPS: linear filtering, clamp, one mip. The FINAL node uses
             // the same state for the composite.
@@ -396,10 +402,9 @@ int main(int argc, char **argv)
             // One pipeline for the process: it assembles the passes (Passes/*.cpp) into a single graph,
             // and Build() is per frame - the resource/pipeline/descriptor caches make an unchanged
             // declaration cheap. Only the acquired swapchain image changes per frame.
-            const auto graphAllocator = CreateVkGraphResourceAllocator(GetRenderDevice());
+            VkGraphResourceAllocator graphAllocator(device, memoryAllocator);
             RenderPipeline pipeline(
-                RenderGraphServices{
-                    .device = GetRenderDevice(), .resourceAllocator = graphAllocator.get(), .descriptorHeap = &heap},
+                RenderGraphServices{.device = &device, .resourceAllocator = &graphAllocator, .descriptorHeap = &heap},
                 RenderPipelineCreateInfo{.sceneExtent = VkExtent2D{static_cast<uint32_t>(s_framebufferWidth),
                                                                    static_cast<uint32_t>(s_framebufferHeight)},
                                          .inFlightCount = kImagesInFlight,
@@ -422,7 +427,7 @@ int main(int argc, char **argv)
             // the camera aspect.
             const auto recreateSwapchain = [&]()
             {
-                VK_ASSERT(vkDeviceWaitIdle(GetRenderDevice()->GetDevice()));
+                VK_ASSERT(vkDeviceWaitIdle(GetRendererDevice()->GetDevice()));
                 const VkSurfaceKHR reclaimed = swapchain.GetSurface();
                 swapchain.DestroySwapchain();
                 int width = 0;
@@ -479,8 +484,7 @@ int main(int argc, char **argv)
 
                 // The environment page can reload the map during BuildFrame, so resolve the current texture
                 // after it and re-import it for this execution.
-                const TextureResource *pFrameEnvMap =
-                    GetRenderResourceManager()->GetResource<TextureResource>("EnvMap");
+                TextureResource *pFrameEnvMap = GetRenderResourceManager()->GetResource<TextureResource>("EnvMap");
                 if (pFrameEnvMap == nullptr)
                 {
                     throw std::runtime_error("helloVulkan: the environment map disappeared during the UI frame.");
@@ -525,16 +529,16 @@ int main(int argc, char **argv)
                 ImGui::Update();
             }
 
-            VK_ASSERT(vkDeviceWaitIdle(GetRenderDevice()->GetDevice()));
+            VK_ASSERT(vkDeviceWaitIdle(GetRendererDevice()->GetDevice()));
             swapchain.DestroySwapchain();
         }
 
         // The app owns the surface now (the swapchain was created with bOwnSurface=false). It must go before
         // the instance, or validation reports it as a child object left behind.
-        vkDestroySurfaceKHR(GetRenderDevice()->GetInstance(), surface, nullptr);
+        vkDestroySurfaceKHR(GetRendererDevice()->GetInstance(), surface, nullptr);
 
         std::cout << "Closing window, wait for device to finish..." << std::endl;
-        VK_ASSERT(vkDeviceWaitIdle(GetRenderDevice()->GetDevice()));
+        VK_ASSERT(vkDeviceWaitIdle(GetRendererDevice()->GetDevice()));
         std::cout << "Device finished" << std::endl;
 
         // Destroy managers
@@ -544,5 +548,7 @@ int main(int argc, char **argv)
         GetTextureResourceManager()->Destroy();
     }
     cleanup();
+    SetRendererMemoryAllocator(nullptr);
+    SetRendererDevice(nullptr);
     return 0;
 }

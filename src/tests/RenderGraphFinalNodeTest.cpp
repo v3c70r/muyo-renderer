@@ -41,7 +41,7 @@ std::array<std::array<uint8_t, 4>, 2> ReadLeftAndRightPixels(const IGraphImage* 
     const size_t bufferSize = static_cast<size_t>(extent.width) * extent.height * 4;
     BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, bufferSize);
 
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -81,7 +81,7 @@ std::array<std::array<uint8_t, 4>, 2> ReadLeftAndRightPixels(const IGraphImage* 
 TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: FINAL samples an imported image and preserves its content",
                  "[RenderGraphBuilder][DescriptorHeap][FinalNode]")
 {
-    if (!GetRenderDevice()->IsDescriptorHeapEnabled())
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
         SKIP("descriptor heap not enabled on this device; the heap shader cannot run here");
     }
@@ -116,7 +116,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: FINAL samples an imported
     sourceUpload.SetData(sourcePixels.data(), sourcePixels.size());
 
     const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    GetRenderDevice()->ExecuteImmediateCommand(
+    GetRendererDevice()->ExecuteImmediateCommand(
         [&](VkCommandBuffer cmdBuf)
         {
             VkImageMemoryBarrier2 toDst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -170,7 +170,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: FINAL samples an imported
     auto* pQuadIndices = GetRenderResourceManager()->GetIndexBuffer<uint32_t>("FinalNodeQuadIndices", quadIndices);
 
     DescriptorHeapService heap;
-    heap.Initialize(GetRenderDevice(), DescriptorHeapService::Config{.inFlightCount = 1});
+    heap.Initialize(GetRendererDevice(), DescriptorHeapService::Config{.inFlightCount = 1});
     VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     samplerInfo.magFilter = VK_FILTER_LINEAR;
     samplerInfo.minFilter = VK_FILTER_LINEAR;
@@ -183,7 +183,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: FINAL samples an imported
 
     RenderGraphBuilder builder(
         RenderGraphServices{
-            .device = GetRenderDevice(), .resourceAllocator = GetGraphAllocator(), .descriptorHeap = &heap},
+            .device = GetRendererDevice(), .resourceAllocator = GetGraphAllocator(), .descriptorHeap = &heap},
         1);
     // A layout describes an image; stating one for a buffer is a caller error, reported by name.
     CHECK_THROWS_AS(builder.ImportResource("QuadVertices", pQuadVertices, VK_IMAGE_LAYOUT_GENERAL), std::runtime_error);

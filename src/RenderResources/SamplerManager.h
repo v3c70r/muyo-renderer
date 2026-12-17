@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "Debug.h"
+#include "RenderDeviceHandles.h"
 #include "VkRenderDevice.h"
 #include "vulkan/vulkan_core.h"
 namespace Muyo
@@ -65,8 +66,9 @@ public:
         for (int i = 0; i < SAMPLER_TYPE_COUNT; i++)
         {
             samplerInfo.maxLod = powf(2, static_cast<float>(i));
-            VK_ASSERT(vkCreateSampler(GetRenderDevice()->GetDevice(), &samplerInfo, nullptr, &m_aSamplers[i]));
-            setDebugUtilsObjectName(reinterpret_cast<uint64_t>(m_aSamplers[i]), VK_OBJECT_TYPE_SAMPLER,
+            VK_ASSERT(vkCreateSampler(GetRendererDevice()->GetDevice(), &samplerInfo, nullptr, &m_aSamplers[i]));
+            setDebugUtilsObjectName(GetRendererDevice()->GetDevice(), GetRendererDevice()->GetInstance(),
+                                    reinterpret_cast<uint64_t>(m_aSamplers[i]), VK_OBJECT_TYPE_SAMPLER,
                                     "Frame Sampler");
         }
     }
@@ -74,7 +76,7 @@ public:
     {
         for (auto& sampler : m_aSamplers)
         {
-            vkDestroySampler(GetRenderDevice()->GetDevice(), sampler, nullptr);
+            vkDestroySampler(GetRendererDevice()->GetDevice(), sampler, nullptr);
         }
     }
     VkSampler getSampler(SamplerTypes type)

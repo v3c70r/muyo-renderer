@@ -15,7 +15,7 @@ public:
         m_bUploaded = true;
     }
     bool HasUploaded() const { return m_bUploaded; }
-    const StorageBuffer<PerObjData>* GetPerObjResource()
+    StorageBuffer<PerObjData>* GetPerObjResource()
     {
         assert(m_bUploaded);
         return m_pPerObjDataGPU;

@@ -13,9 +13,9 @@ TextureResource::TextureResource() : m_textureSampler(VK_NULL_HANDLE) {}
 
 TextureResource::~TextureResource()
 {
-    if (GetRenderDevice()->GetDevice() != VK_NULL_HANDLE)
+    if (GetRendererDevice()->GetDevice() != VK_NULL_HANDLE)
     {
-        vkDestroySampler(GetRenderDevice()->GetDevice(), m_textureSampler, nullptr);
+        vkDestroySampler(GetRendererDevice()->GetDevice(), m_textureSampler, nullptr);
     }
 }
 
@@ -27,13 +27,14 @@ void TextureResource::LoadPixels(void *pixels, int width, int height)
     const size_t BUFFER_SIZE = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
     VmaAllocation stagingAllocation;
     VkBuffer stagingBuffer;
-    GetMemoryAllocator()->AllocateBuffer(BUFFER_SIZE, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY,
-                                         stagingBuffer, stagingAllocation, "Texture");
+    GetRendererMemoryAllocator()->AllocateBuffer(BUFFER_SIZE, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                                 VMA_MEMORY_USAGE_CPU_ONLY, stagingBuffer, stagingAllocation,
+                                                 "Texture");
 
     void *pMappedMemory = nullptr;
-    GetMemoryAllocator()->MapBuffer(stagingAllocation, &pMappedMemory);
+    GetRendererMemoryAllocator()->MapBuffer(stagingAllocation, &pMappedMemory);
     memcpy(pMappedMemory, pixels, BUFFER_SIZE);
-    GetMemoryAllocator()->UnmapBuffer(stagingAllocation);
+    GetRendererMemoryAllocator()->UnmapBuffer(stagingAllocation);
 
     createImage(width, height, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TILING_OPTIMAL,
                 VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VMA_MEMORY_USAGE_GPU_ONLY);
@@ -46,7 +47,7 @@ void TextureResource::LoadPixels(void *pixels, int width, int height)
 
     // DST_OPTIMAL -> SHADER_READ_ONLY
     sTransitionImageLayout(m_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    GetMemoryAllocator()->FreeBuffer(stagingBuffer, stagingAllocation);
+    GetRendererMemoryAllocator()->FreeBuffer(stagingBuffer, stagingAllocation);
     mInitImageView();
     mInitSampler();
 }
