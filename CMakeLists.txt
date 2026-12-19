@@ -157,14 +157,22 @@ add_library(tinyobj ${MUYO_RENDERER_ROOT}/thirdparty/tinyobjloader/tiny_obj_load
 #
 # No `tinygltf` library target: upstream's `tiny_gltf.cc` also defines STB_IMAGE_IMPLEMENTATION, which
 # instantiates a second stb_image and collides with the single implementation in
-# `src/RenderResources/stb_image_impl.cpp`. The implementation TU lives in
-# `src/RenderResources/tinygltf_impl.cpp` and is compiled into `muyo_renderer` by the src glob, the same
-# way stb's is.
+# `src/ThirdParty/stb_image_impl.cpp`. The implementation TU lives in
+# `src/ThirdParty/tinygltf_impl.cpp`; both are compiled into `muyo_gltf_support` below, the one
+# implementation shared by the renderer and the offline asset compiler.
 include_directories(${MUYO_RENDERER_ROOT}/thirdparty/tinygltf)
 
 ## stb (nothings/stb submodule). Only stb_image is used; its single implementation TU is
-## `src/RenderResources/stb_image_impl.cpp`, compiled into muyo_renderer by the src glob below.
+## `src/ThirdParty/stb_image_impl.cpp`, compiled into `muyo_gltf_support` below.
 include_directories(${MUYO_RENDERER_ROOT}/thirdparty/stb)
+
+## The one tinygltf/stb implementation, shared by the renderer and the offline asset compiler.
+add_library(muyo_gltf_support STATIC
+    src/ThirdParty/tinygltf_impl.cpp
+    src/ThirdParty/stb_image_impl.cpp)
+target_include_directories(muyo_gltf_support SYSTEM PRIVATE
+    ${MUYO_RENDERER_ROOT}/thirdparty/tinygltf
+    ${MUYO_RENDERER_ROOT}/thirdparty/stb)
 
 ## meshoptimizer
 set(MESHOPT_INSTALL OFF CACHE BOOL "" FORCE)
@@ -227,6 +235,7 @@ target_link_libraries(muyo_renderer
         imguizmo
         imnodes
         tinyobj
+        muyo_gltf_support
         meshoptimizer
         ${Vulkan_LIBRARIES}
         VulkanMemoryAllocator
@@ -242,6 +251,25 @@ target_compile_definitions(muyo_renderer PUBLIC IMGUI_USER_CONFIG="ImGuiUserConf
 
 # ── Applications ─────────────────────────────────────────────────────────────
 if (MUYO_RENDERER_TOP_LEVEL)
+    # ── Offline asset compiler ───────────────────────────────────────────────
+    # The meshlet compiler and its package loader are a separate library so the app and the embedded
+    # renderer never link them. Only the tool and the suite consume them (#31).
+    add_library(muyo_assets STATIC
+        src/Assets/MeshPackage.cpp
+        src/Assets/MeshletCompiler.cpp)
+    target_include_directories(muyo_assets
+        PUBLIC
+            ${MUYO_RENDERER_ROOT}/src/Assets
+        PRIVATE
+            ${MUYO_RENDERER_ROOT}/thirdparty/meshoptimizer/src
+            ${MUYO_RENDERER_ROOT}/thirdparty/tinygltf
+            ${MUYO_RENDERER_ROOT}/thirdparty/stb)
+    target_compile_features(muyo_assets PUBLIC cxx_std_20)
+    target_link_libraries(muyo_assets PRIVATE meshoptimizer muyo_gltf_support)
+
+    add_executable(muyo_assetc tools/muyo_assetc/main.cpp)
+    target_link_libraries(muyo_assetc PRIVATE muyo_assets)
+
     # ── Shaders ──────────────────────────────────────────────────────────────
     # The corpus moved here from Muyo with the pipeline (#318). It used to be compiled by Muyo's
     # `Shaders` target into `<build>/muyo/shaders` and copied beside the binaries; this project now
@@ -382,6 +410,7 @@ if (MUYO_RENDERER_TOP_LEVEL)
 
     add_executable(tests
         src/tests/ArcballTest.cpp
+        src/tests/AssetCompilerTests.cpp
         src/tests/DebugCallbackTests.cpp
         src/tests/DebugUIOverlayTests.cpp
         src/tests/DescriptorHeapProbeTests.cpp
@@ -398,13 +427,15 @@ if (MUYO_RENDERER_TOP_LEVEL)
         src/tests/SceneBoundsTest.cpp
         src/tests/SceneImporterTests.cpp
         src/tests/ShaderReflectionTests.cpp
+        src/tests/TextureMipsTests.cpp
         )
     target_include_directories(tests PRIVATE
         ${catch2_SOURCE_DIR}/src
         ${MUYO_RENDERER_ROOT}/thirdparty/RenderDoc)
     # `muyo_renderer` already provides every renderer source and include this binary needs, and it links
-    # the libraries, so the suite names only the renderer target and the Catch2 main.
-    target_link_libraries(tests PRIVATE Catch2::Catch2WithMain muyo_renderer)
+    # the libraries, so the suite names only the renderer target, the offline asset library and Catch2's
+    # main.
+    target_link_libraries(tests PRIVATE Catch2::Catch2WithMain muyo_renderer muyo_assets)
     # Keep ImTextureID_Invalid consistent with the imgui target (see src/ImGuiUserConfig.h).
     target_compile_definitions(tests PRIVATE IMGUI_USER_CONFIG="ImGuiUserConfig.h")
     muyo_renderer_enable_deprecation_errors(tests)

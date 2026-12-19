@@ -48,13 +48,18 @@ RenderPipeline::RenderPipeline(const RenderGraphServices& services, const Render
         uint32_t submeshIndex = 0;
         for (const auto& pSubmesh : pGeometry->getSubmeshes())
         {
+            const uint32_t currentSubmeshIndex = submeshIndex++;
+            if (pSubmesh->GetMaterial().IsTransparent())
+            {
+                continue;
+            }
             const Mesh& mesh = GetMeshResourceManager()->GetMesh(pSubmesh->GetMeshIndex());
             VkDrawIndexedIndirectCommand drawCommand{};
             drawCommand.indexCount = mesh.m_nIndexCount;
             drawCommand.instanceCount = 1;
             drawCommand.firstIndex = mesh.m_nIndexOffset;
             drawCommand.vertexOffset = 0;
-            drawCommand.firstInstance = PackSubmeshObjectIndex(pGeometryNode->GetPerObjId(), submeshIndex++);
+            drawCommand.firstInstance = PackSubmeshObjectIndex(pGeometryNode->GetPerObjId(), currentSubmeshIndex);
             gbufferDrawCommands.push_back(drawCommand);
         }
     }

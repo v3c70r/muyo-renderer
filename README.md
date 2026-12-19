@@ -47,6 +47,21 @@ renderer's resource managers and helpers; the graph services themselves take the
 allocator by construction. `src/app/helloVulkan.cpp` and `src/tests/GraphicsTestEnv.h` are the two working
 examples.
 
+## Scene assets
+
+The Sponza core scene (base, Ivy, Curtains, Trees) is fetched hash-verified into the git-ignored
+`.cache/assets/`, and the offline `muyo_assetc` target compiles its primitives into versioned meshlet
+packages with 64v/126t as the default profile. [`docs/AssetPipeline.md`](docs/AssetPipeline.md) has the
+fetch/compile commands, measured core-scene fingerprint, the `helloVulkan` multi-scene import recipe,
+and the open alpha-mode/KTX2 items; [`docs/MeshPackageFormat.md`](docs/MeshPackageFormat.md) is the
+package format reference.
+
+```sh
+python3 scripts/fetch_assets.py --group core
+cmake --build build --target muyo_assetc
+./build/muyo_assetc --inspect .cache/assets/compiled/sponza-base.muyomesh
+```
+
 ## Tests
 
 ```sh

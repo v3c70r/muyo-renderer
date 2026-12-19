@@ -3,10 +3,12 @@
 #include <vulkan/vulkan.h>
 
 #include <cassert>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "RenderDeviceHandles.h"
 #include "RenderResource.h"
@@ -23,12 +25,14 @@ public:
 
     void LoadPixels(void* pixels, int width, int height);
 
-    void LoadImageFile(const std::string& path);
+    /// Load an image file, optionally reducing it to `maxTextureSize` on each axis, and upload a full
+    /// mip chain. 0 leaves the source resolution unchanged.
+    void LoadImageFile(const std::string& path, std::uint32_t maxTextureSize = 0);
 
     VkSampler getSamper() const { return m_textureSampler; }
 
     void createImage(uint32_t width, uint32_t height, VkFormat format, VkImageTiling tiling, VkImageUsageFlags usage,
-                     VmaMemoryUsage memoryUsage)
+                     VmaMemoryUsage memoryUsage, uint32_t nMipLevels = 1)
     {
         // Create a vkimage
         m_imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -36,7 +40,7 @@ public:
         m_imageInfo.extent.width = width;
         m_imageInfo.extent.height = height;
         m_imageInfo.extent.depth = 1;
-        m_imageInfo.mipLevels = 1;
+        m_imageInfo.mipLevels = nMipLevels;
         m_imageInfo.arrayLayers = 1;
         m_imageInfo.format = format;
         m_imageInfo.tiling = tiling;
@@ -132,24 +136,14 @@ public:
     }
 
 private:
-    void mCopyBufferToImage(VkBuffer buffer, VkImage image, uint32_t width, uint32_t height)
+    struct UploadLevel
     {
-        VkBufferImageCopy region = {};
-        region.bufferOffset = 0;
-        region.bufferRowLength = 0;
-        region.bufferImageHeight = 0;
-        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        region.imageSubresource.mipLevel = 0;
-        region.imageSubresource.baseArrayLayer = 0;
-        region.imageSubresource.layerCount = 1;
-        region.imageOffset = {0, 0, 0};
-        region.imageExtent = {width, height, 1};
+        const std::uint8_t* pixels = nullptr;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+    };
 
-        GetRendererDevice()->ExecuteImmediateCommand(
-            [&](VkCommandBuffer commandBuffer) {
-                vkCmdCopyBufferToImage(commandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-            });
-    }
+    void UploadLevels(const std::vector<UploadLevel>& levels);
     void mInitImageView()
     {
         m_imageViewInfo.image = m_image;
@@ -157,7 +151,7 @@ private:
         m_imageViewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
         m_imageViewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         m_imageViewInfo.subresourceRange.baseMipLevel = 0;
-        m_imageViewInfo.subresourceRange.levelCount = 1;
+        m_imageViewInfo.subresourceRange.levelCount = m_imageInfo.mipLevels;
         m_imageViewInfo.subresourceRange.baseArrayLayer = 0;
         m_imageViewInfo.subresourceRange.layerCount = 1;
         CreateImageViewInternal();
@@ -191,7 +185,7 @@ private:
         samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
         samplerInfo.mipLodBias = 0.0f;
         samplerInfo.minLod = 0.0f;
-        samplerInfo.maxLod = 0.0f;
+        samplerInfo.maxLod = m_imageInfo.mipLevels > 1 ? VK_LOD_CLAMP_NONE : 0.0f;
 
         VK_ASSERT(vkCreateSampler(GetRendererDevice()->GetDevice(), &samplerInfo, nullptr, &m_textureSampler));
     }
@@ -202,13 +196,14 @@ private:
 class TextureResourceManager
 {
 public:
-    const TextureResource* CreateAndLoadOrGetTexture(const std::string& name, const std::string& path)
+    const TextureResource* CreateAndLoadOrGetTexture(const std::string& name, const std::string& path,
+                                                     std::uint32_t maxTextureSize = 0)
     {
         if (m_mTextureIndices.find(name) == m_mTextureIndices.end())
         {
             m_mTextureIndices[name] = (uint32_t)m_vpTextures.size();
             m_vpTextures.emplace_back(std::make_unique<TextureResource>());
-            m_vpTextures.back()->LoadImageFile(path);
+            m_vpTextures.back()->LoadImageFile(path, maxTextureSize);
             m_vpTextures.back()->SetDebugName(name);
             return m_vpTextures.back().get();
         }

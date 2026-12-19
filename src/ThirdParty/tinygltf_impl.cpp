@@ -12,12 +12,11 @@
 // submodule is the choice already made for imgui, which gets a project-local `ImGuiUserConfig.h`
 // instead of a patched submodule.
 //
-// Compiled into `muyo_renderer` by the `src/RenderResources/*.cpp` glob, so there is no separate
-// `tinygltf` library target to keep in step.
-// `stb_image_impl.cpp` beside this file instantiates both stb_image and stb_image_write, which is what
-// tinygltf's WriteImageData links against. (Upstream offers TINYGLTF_NO_STB_IMAGE_WRITE, but this
-// version declares `tinygltf::WriteImageData` unconditionally and references it from TinyGLTF's
-// constructor, so the define trades three unresolved stbi_write_* symbols for one unresolved
-// WriteImageData - measured.) Muyo's `stb` target likewise implemented the writers; nothing calls them.
+// External images are not read here (#29): both consumers (the scene importer and the meshlet compiler)
+// only use a texture's URI to locate it themselves. TinyGLTF's default path reads and decodes every
+// external image into `model.images`, which for Sponza would be gigabytes of image data decoded and
+// then thrown away before the importer loads the same file again. The URI is retained; embedded image
+// bufferViews are still parsed by TinyGLTF and are the scene importer's responsibility.
+#define TINYGLTF_NO_EXTERNAL_IMAGE
 #define TINYGLTF_IMPLEMENTATION
 #include "tiny_gltf.h"

@@ -53,31 +53,31 @@ PS_OUTPUT main(PS_INPUT input)
 
     // Manager texture index -> this heap's static sampled-image index -> combined with the sampler.
     const float3 textureNormal = Sampler2D.Handle(uint2(textureTable[material.textureNormal], push.sampler))
-                                     .SampleLevel(texCoords[material.uvNormal], 0.0)
+                                     .Sample(texCoords[material.uvNormal])
                                      .xyz;
     const float3 worldNormal = normalize(input.inWorldNormal.xyz + textureNormal);
 
     output.positionAO = input.inWorldPos / input.inWorldPos.w;
     output.positionAO.w = Sampler2D.Handle(uint2(textureTable[material.textureAO], push.sampler))
-                              .SampleLevel(texCoords[material.uvAO], 0.0)
+                              .Sample(texCoords[material.uvAO])
                               .r;
 
     output.albedoTransmittance.xyz =
         Sampler2D.Handle(uint2(textureTable[material.textureAlbedo], push.sampler))
-            .SampleLevel(texCoords[material.uvAlbedo], 0.0)
+            .Sample(texCoords[material.uvAlbedo])
             .xyz *
         material.vBaseColorFactors.xyz;
     output.albedoTransmittance.w = 1.0;  // Transmittance
 
     const float roughness = Sampler2D.Handle(uint2(textureTable[material.textureRoughness], push.sampler))
-                                .SampleLevel(texCoords[material.uvRoughness], 0.0)
+                                .Sample(texCoords[material.uvRoughness])
                                 .g *
                             material.fRoughness;
     output.normalRoughness = float4(worldNormal, roughness);
 
     output.metalnessTranslucency = float4(
         Sampler2D.Handle(uint2(textureTable[material.textureMetalness], push.sampler))
-                .SampleLevel(texCoords[material.uvMetalness], 0.0)
+                .Sample(texCoords[material.uvMetalness])
                 .r *
             material.fMetalness,
         1.0, 0.0, 0.0);
