@@ -67,6 +67,14 @@ cases skip on a device without `VK_EXT_descriptor_heap`.
 See [`docs/Capture.md`](docs/Capture.md) for the RenderDoc capture recipe on a Wayland session and the
 RenderDoc extension-filtering finding.
 
+## Renderer plan
+
+The GPU-driven geometry, ray-tracing and material roadmap, with its measurement plan and the decisions it
+needs, is in [`docs/GPU-Driven-Renderer-Plan.md`](docs/GPU-Driven-Renderer-Plan.md). The prioritized list of
+library requirements and AAA gaps Muyo has to close is in
+[`docs/Muyo-Requirements.md`](docs/Muyo-Requirements.md); the RADV RDNA2–RDNA4 feasibility assessment and
+evidence base is in [`docs/Muyo-Requirements-Feasibility.md`](docs/Muyo-Requirements-Feasibility.md).
+
 ## Coding standard
 
 The same as the Muyo repository — see `docs/CodingConventions.md`, `.clang-format` and `.clang-tidy`.
