@@ -5930,9 +5930,16 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: the trace records the seg
 
 TEST_CASE_METHOD(GraphicsTestEnv, "Scene: per-submesh material index follows the material, not the mesh", "[Scene]")
 {
+    // GatherDrawLists reads each material to split a mixed node into the opaque and transparent lists,
+    // so the submesh needs a material that actually exists. Ensure index 0 is taken, then use the next.
+    GetMaterialManager()->GetOrCreateMaterial("material index test filler");
+    const Material& material = GetMaterialManager()->GetOrCreateMaterial("material index test target");
+    const uint32_t materialIndex = material.GetMaterialIndex();
+    REQUIRE(materialIndex != 0);
+
     Scene scene("material-index-test");
     auto pSubmesh = std::make_unique<Submesh>(0);
-    pSubmesh->SetMaterialIndex(1);
+    pSubmesh->SetMaterialIndex(materialIndex);
     auto pGeometry = std::make_unique<Geometry>(std::move(pSubmesh));
     pGeometry->SetWorldMatrixUniformBuffer(
         GetRenderResourceManager()->GetUniformBuffer<glm::mat4>("material index test world"));
@@ -5944,12 +5951,47 @@ TEST_CASE_METHOD(GraphicsTestEnv, "Scene: per-submesh material index follows the
 
     scene.GatherDrawLists();
 
-    // Mesh 0 and material 1 deliberately differ; the old GetMeshIndex() assignment records 0.
+    // Mesh 0 and the material index deliberately differ; the old GetMeshIndex() assignment recorded 0.
     REQUIRE(pNode->GetPerObjId() >= 0);
     const auto& perObjData = GetPerObjResourceManager()->GetPerObjDataCPU();
     const PerObjData& perObj = perObjData.at(static_cast<size_t>(pNode->GetPerObjId()));
     REQUIRE(perObj.nSubmeshCount == 1);
-    CHECK(perObj.vSubmeshDatas[0].nMaterialIndex == 1);
+    CHECK(perObj.vSubmeshDatas[0].nMaterialIndex == materialIndex);
+
+    // A glTF mesh with both an opaque and a transparent primitive must keep its opaque half in the
+    // opaque list; the old node-level flag removed the whole node (#29). A submesh's transparency comes
+    // from its material, not from the mesh it draws.
+    const uint32_t opaqueIndex =
+        GetMaterialManager()->GetOrCreateMaterial("material index test opaque").GetMaterialIndex();
+    const uint32_t blendIndex =
+        GetMaterialManager()->GetOrCreateMaterial("material index test blend").GetMaterialIndex();
+    GetMaterialManager()->GetOrCreateMaterial("material index test blend").SetTransparent();
+    SubmeshList mixedSubmeshes;
+    auto pOpaqueSubmesh = std::make_unique<Submesh>(0);
+    pOpaqueSubmesh->SetMaterialIndex(opaqueIndex);
+    auto pBlendSubmesh = std::make_unique<Submesh>(0);
+    pBlendSubmesh->SetMaterialIndex(blendIndex);
+    mixedSubmeshes.push_back(std::move(pOpaqueSubmesh));
+    mixedSubmeshes.push_back(std::move(pBlendSubmesh));
+    auto pMixedGeometry = std::make_unique<Geometry>(mixedSubmeshes);
+    pMixedGeometry->SetWorldMatrixUniformBuffer(
+        GetRenderResourceManager()->GetUniformBuffer<glm::mat4>("mixed material test world"));
+    auto* pMixedNode = new GeometrySceneNode();
+    pMixedNode->SetName("mixed material test node");
+    pMixedNode->SetGeometry(pMixedGeometry.get());
+    Scene mixedScene("mixed-transparency-test");
+    mixedScene.GetRoot()->AppendChild(pMixedNode);
+    const DrawLists& mixedLists = mixedScene.GatherDrawLists();
+    const auto& opaque = mixedLists.m_aDrawLists[DrawLists::DL_OPAQUE];
+    const auto& transparent = mixedLists.m_aDrawLists[DrawLists::DL_TRANSPARENT];
+    CHECK(std::find(opaque.begin(), opaque.end(), pMixedNode) != opaque.end());
+    CHECK(std::find(transparent.begin(), transparent.end(), pMixedNode) != transparent.end());
+    REQUIRE(pMixedNode->GetPerObjId() >= 0);
+    const PerObjData& mixedPerObj =
+        GetPerObjResourceManager()->GetPerObjDataCPU().at(static_cast<size_t>(pMixedNode->GetPerObjId()));
+    REQUIRE(mixedPerObj.nSubmeshCount == 2);
+    CHECK(mixedPerObj.vSubmeshDatas[0].nMaterialIndex == opaqueIndex);
+    CHECK(mixedPerObj.vSubmeshDatas[1].nMaterialIndex == blendIndex);
 
     // A submesh without a material must fail loudly rather than index the material buffer with UINT32_MAX.
     Scene missingMaterialScene("material-index-missing-test");

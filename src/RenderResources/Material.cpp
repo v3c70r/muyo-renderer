@@ -75,9 +75,11 @@ void MaterialManager::RefreshGPUResources()
 
 MaterialManager *GetMaterialManager() { return &s_materialManager; }
 
-Material &Material::LoadTexture(TextureType type, const std::string &path, const std::string &name)
+Material &Material::LoadTexture(TextureType type, const std::string &path, const std::string &name,
+                                std::uint32_t maxTextureSize)
 {
-    m_materialParameters.m_apTextures[type] = GetTextureResourceManager()->CreateAndLoadOrGetTexture(name, path);
+    m_materialParameters.m_apTextures[type] =
+        GetTextureResourceManager()->CreateAndLoadOrGetTexture(name, path, maxTextureSize);
     uint32_t nTextureIndex = GetTextureResourceManager()->GetTextureIndex(name);
 
     m_materialParameters.m_aTextureIndices[type] = nTextureIndex;

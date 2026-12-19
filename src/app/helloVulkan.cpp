@@ -8,6 +8,12 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -208,12 +214,112 @@ int main(int argc, char **argv)
 {
     // Before the window, the device and the swapchain: a missing argument is not worth ten seconds of
     // Vulkan start-up, and the usage text reads better as the first thing the process says.
-    if (argc != 2)
+    std::vector<std::string> sceneFiles;
+    SceneImportOptions importOptions;
+    std::optional<float> directionalLightIntensity;
+    std::optional<std::array<float, 6>> cameraOverride;
+    for (int i = 1; i < argc; ++i)
     {
-        std::cerr << "usage: " << argv[0] << " <scene.gltf>" << std::endl
-                  << "  e.g. " << argv[0] << " assets/mazda_mx-5_spot/untitled.gltf" << std::endl
-                  << "  Paths are relative to the working directory; the .gltf's own buffers and" << std::endl
-                  << "  textures are resolved relative to the .gltf." << std::endl;
+        const std::string argument = argv[i];
+        if (argument == "--help" || argument == "-h")
+        {
+            std::cout << "usage: " << argv[0]
+                      << " <scene.gltf> [more scenes...] [--max-texture-size N] [--sun-intensity F] [--camera E,T]\n"
+                      << "  e.g. " << argv[0] << " assets/mazda_mx-5_spot/untitled.gltf\n"
+                      << "  --max-texture-size N  cap each material texture's edge length (0 = source size)\n"
+                      << "  --sun-intensity F     preview override for directional-light intensity; Sponza Base\n"
+                      << "                        authors its SUN light at 0, so its direct lighting is black\n"
+                      << "  --camera E,T          explicit preview camera: eye xyz,target xyz (comma separated)\n"
+                      << "                        e.g. --camera -8.807,1.592,-0.858,-3.004,2.762,0.237\n"
+                      << "  The selected scenes share one world; fetched Sponza scenes are loaded together\n"
+                      << "  to form the core scene. A glTF's buffers and textures resolve relative to it.\n";
+            return 0;
+        }
+        if (argument == "--camera")
+        {
+            if (++i >= argc)
+            {
+                std::cerr << argv[0] << ": missing value after --camera\n";
+                return 1;
+            }
+            std::array<float, 6> values{};
+            const char *cursor = argv[i];
+            for (int component = 0; component < 6; ++component)
+            {
+                char *end = nullptr;
+                errno = 0;
+                values[static_cast<std::size_t>(component)] = std::strtof(cursor, &end);
+                if (end == cursor || errno != 0 || !std::isfinite(values[static_cast<std::size_t>(component)]))
+                {
+                    std::cerr << argv[0] << ": --camera expects six comma-separated numbers\n";
+                    return 1;
+                }
+                cursor = end;
+                if (component < 5)
+                {
+                    if (*cursor != ',')
+                    {
+                        std::cerr << argv[0] << ": --camera expects six comma-separated numbers\n";
+                        return 1;
+                    }
+                    ++cursor;
+                }
+            }
+            if (*cursor != '\0')
+            {
+                std::cerr << argv[0] << ": --camera expects six comma-separated numbers\n";
+                return 1;
+            }
+            cameraOverride = values;
+            continue;
+        }
+        if (argument == "--sun-intensity")
+        {
+            if (++i >= argc)
+            {
+                std::cerr << argv[0] << ": missing value after --sun-intensity\n";
+                return 1;
+            }
+            char *end = nullptr;
+            errno = 0;
+            const float value = std::strtof(argv[i], &end);
+            if (end == argv[i] || *end != '\0' || errno != 0 || !std::isfinite(value) || value < 0.0F)
+            {
+                std::cerr << argv[0] << ": --sun-intensity expects a non-negative finite number\n";
+                return 1;
+            }
+            directionalLightIntensity = value;
+            continue;
+        }
+        if (argument == "--max-texture-size")
+        {
+            if (++i >= argc)
+            {
+                std::cerr << argv[0] << ": missing value after --max-texture-size\n";
+                return 1;
+            }
+            const std::string_view text = argv[i];
+            std::uint32_t value = 0;
+            const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+            if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size())
+            {
+                std::cerr << argv[0] << ": --max-texture-size expects an unsigned integer\n";
+                return 1;
+            }
+            importOptions.maxTextureSize = value;
+            continue;
+        }
+        if (!argument.empty() && argument[0] == '-')
+        {
+            std::cerr << argv[0] << ": unknown option '" << argument << "'\n";
+            return 1;
+        }
+        sceneFiles.push_back(argument);
+    }
+    if (sceneFiles.empty())
+    {
+        std::cerr << "usage: " << argv[0]
+                  << " <scene.gltf> [more scenes...] [--max-texture-size N] [--sun-intensity F] [--camera E,T]\n";
         return 1;
     }
     // Muyo #324 removed the process-wide device and allocator: this host owns both and publishes them
@@ -276,7 +382,18 @@ int main(int argc, char **argv)
         // textures relative to the file.
         // Passed through verbatim: the old code loaded `path.relative_path()`, which strips the root, so
         // an absolute path passed its existence check and then loaded a relative spelling of itself.
-        GetSceneManager()->LoadSceneFromFile(argv[1]);
+        const auto importStart = std::chrono::steady_clock::now();
+        GetSceneManager()->LoadScenesFromFiles(sceneFiles, importOptions);
+        const double importSeconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - importStart).count();
+        std::cout << "[import] " << sceneFiles.size() << " file(s), " << GetSceneManager()->GetAllScenes().size()
+                  << " scene(s), " << GetTextureResourceManager()->GetTextures().size() << " texture(s), "
+                  << GetMaterialManager()->GetMaterialBufferCPU().size() << " material(s), " << importSeconds << " s";
+        if (importOptions.maxTextureSize != 0)
+        {
+            std::cout << ", max texture " << importOptions.maxTextureSize;
+        }
+        std::cout << std::endl;
 
         // Finalize material buffer
         GetMaterialManager()->CreateDefaultMaterial();
@@ -294,16 +411,38 @@ int main(int argc, char **argv)
         // dividing by a zero radius.
         const glm::vec3 boundsMin = sceneBounds ? sceneBounds->vMin : glm::vec3(-1.0F);
         const glm::vec3 boundsMax = sceneBounds ? sceneBounds->vMax : glm::vec3(1.0F);
+        std::cout << "[bounds] min (" << boundsMin.x << ", " << boundsMin.y << ", " << boundsMin.z << "), max ("
+                  << boundsMax.x << ", " << boundsMax.y << ", " << boundsMax.z << ")" << std::endl;
         const float aspect = static_cast<float>(s_framebufferWidth) / static_cast<float>(s_framebufferHeight);
-        const FramedView framed = FrameBounds(boundsMin, boundsMax, kFovY, aspect);
-        auto pSceneCamera =
-            std::make_unique<Arcball>(glm::perspective(kFovY, aspect, framed.fNear, framed.fFar),
-                                      glm::lookAt(framed.eye,                    // Eye
-                                                  framed.center,                 // Center
-                                                  glm::vec3(0.0f, 1.0f, 0.0f)),  // Up
-                                      framed.fNear,                              // near
-                                      framed.fFar,                               // far
-                                      static_cast<float>(s_framebufferWidth), static_cast<float>(s_framebufferHeight));
+        glm::vec3 cameraEye{};
+        glm::vec3 cameraCenter{};
+        float cameraNear = 0.1F;
+        float cameraFar = 1000.0F;
+        if (cameraOverride.has_value())
+        {
+            cameraEye = glm::vec3((*cameraOverride)[0], (*cameraOverride)[1], (*cameraOverride)[2]);
+            cameraCenter = glm::vec3((*cameraOverride)[3], (*cameraOverride)[4], (*cameraOverride)[5]);
+            const float distance = glm::length(cameraEye - cameraCenter);
+            if (distance <= 1e-6F)
+            {
+                throw std::runtime_error("helloVulkan: --camera eye and target must differ.");
+            }
+            const float radius = glm::max(glm::length(boundsMax - boundsMin) * 0.5F, 1e-4F);
+            cameraNear = glm::max(distance * 0.01F, 0.01F);
+            cameraFar = distance + radius * 8.0F + 10.0F;
+        }
+        else
+        {
+            const FramedView framed = FrameBounds(boundsMin, boundsMax, kFovY, aspect);
+            cameraEye = framed.eye;
+            cameraCenter = framed.center;
+            cameraNear = framed.fNear;
+            cameraFar = framed.fFar;
+        }
+        auto pSceneCamera = std::make_unique<Arcball>(glm::perspective(kFovY, aspect, cameraNear, cameraFar),
+                                                      glm::lookAt(cameraEye, cameraCenter, glm::vec3(0.0f, 1.0f, 0.0f)),
+                                                      cameraNear, cameraFar, static_cast<float>(s_framebufferWidth),
+                                                      static_cast<float>(s_framebufferHeight));
         s_pArcball = pSceneCamera.get();
 
         // IBL used to load this as a side effect; the UI preview imports it by name, so the app loads it.
@@ -313,7 +452,15 @@ int main(int argc, char **argv)
         }
 
         DrawLists dl = GetSceneManager()->GatherDrawLists();
-        GetSceneManager()->ConstructLightBufferFromDrawLists(dl);
+        GetSceneManager()->ConstructLightBufferFromDrawLists(dl, directionalLightIntensity);
+        std::cout << "[draw] " << dl.m_aDrawLists[DrawLists::DL_OPAQUE].size() << " opaque node(s), "
+                  << dl.m_aDrawLists[DrawLists::DL_TRANSPARENT].size() << " node(s) with a transparent submesh, "
+                  << dl.m_aDrawLists[DrawLists::DL_LIGHT].size() << " light(s)";
+        if (directionalLightIntensity.has_value())
+        {
+            std::cout << ", directional intensity " << *directionalLightIntensity;
+        }
+        std::cout << std::endl;
 
         // ── The graph owns the frame loop and the present from here (#20 increment 1) ────────────────
         {
@@ -397,6 +544,9 @@ int main(int argc, char **argv)
             materialSamplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
             materialSamplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
             materialSamplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+            // Material textures carry a full mip chain; the UI's one-mip clamp would freeze them at
+            // level 1.
+            materialSamplerInfo.maxLod = VK_LOD_CLAMP_NONE;
             const DescriptorSlot materialSamplerSlot = heap.AcquireSampler(materialSamplerInfo);
 
             // One pipeline for the process: it assembles the passes (Passes/*.cpp) into a single graph,

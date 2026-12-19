@@ -10,6 +10,37 @@ when such a change lands, and the renderer's own changes.
 
 ### Added
 
+- **Offline meshlet compiler and versioned mesh package** (#31). A top-level-only `muyo_assetc`
+  target converts ASCII glTF/GLB primitives to Meshoptimizer-compressed meshlet packages:
+  per-primitive meshes, meshlet vertex/triangle ranges, bounding spheres and normal cones,
+  per-meshlet material and alpha/double-sided flags, a 72-byte interleaved vertex layout (position,
+  normal, tangent, colour, UV0/UV1), FNV-1a content/source hashes, and a self-describing header that
+  records the profile, builder mode and optimize level. `--inspect` re-runs the loader as a validator;
+  `--meshlet-vertices/--meshlet-triangles/--meshlet-mode` select 32/32, 64/64, 64/126 and 128/256
+  profiles and Flex/Spatial partitions; `--notice` writes the CC-BY sidecar for a derived package.
+  The loader rejects bad magic/version/hash/layout with named errors. Docs are in
+  [`docs/MeshPackageFormat.md`](docs/MeshPackageFormat.md) and [`docs/AssetPipeline.md`](docs/AssetPipeline.md);
+  offline coverage is in `src/tests/AssetCompilerTests.cpp`.
+- **Sponza scene fetch manifest, script and scene fingerprint** (#33). `scripts/fetch_assets.py` and
+  `scripts/manifests/intel_sponza.json` verify and extract the Sponza base, Ivy, Curtains, Trees and
+  Candles packages into `.cache/assets/intel_sponza`, carry each package's `credits_license.txt`, and
+  write provenance. The core scene (base + Ivy + Curtains + Trees) is fetched and measured:
+  12,833,689 triangles, 454 primitives, 87 images, 151,789 meshlets at 64v/126t Flex, 331,352,848
+  package bytes. `scripts/fingerprints/intel_sponza_core.json` records the counts and hashes. The
+  measured data shows **no core material is `MASK`**: Ivy is full-geometry opaque and Trees
+  `LeafSpring` is `BLEND`, so the alpha-mask decision is called out in `docs/AssetPipeline.md` §3.1.
+- **Full CPU mip chains and a reduced-resolution texture import path** (#30, partial). RGBA8 textures
+  now generate a complete mip chain (floor-halving dimensions, odd-size coverage) and upload every
+  level; the material sampler uses `maxLod = VK_LOD_CLAMP_NONE` and material samples use implicit
+  derivatives. `helloVulkan --max-texture-size N` halves a texture until it fits N before building the
+  chain, which brings base Sponza's 72 4K images into the RDNA2 budget (measured 35.16 s for base
+  import at 1024 on the 680M). CPU-only coverage is in `src/tests/TextureMipsTests.cpp`. KTX2/BCn,
+  lazy upload and VRAM high-water counters are still open.
+- **Multi-scene import and preview options** (#29, #33). `SceneManager::LoadScenesFromFiles` imports
+  several glTF files into one shared world, makes empty/duplicate scene names unique, and uploads the
+  combined meshes once. `helloVulkan` accepts multiple scene paths plus `--max-texture-size`,
+  `--sun-intensity` (directional-light preview override; Sponza Base authors its lights at zero),
+  `--camera` (explicit eye/target preview camera), and prints import/bounds/draw-list summaries.
 - **The standalone renderer repository** (#3). The host, the render pipeline
   (GBuffer → lighting → UI → final), the scene and resource managers, the renderer-coupled test suite
   with its `GraphicsTestEnv` fixture, and one app — `helloVulkan`, with `helloVulkanRG` folded into it —
@@ -26,6 +57,14 @@ when such a change lands, and the renderer's own changes.
 
 ### Changed
 
+- **Per-submesh transparency and texture implementation ownership** (#29). The draw-list builder now
+  classifies a geometry node from the materials on its submeshes instead of a node-level flag: a node
+  with both opaque and transparent primitives appears in both lists and its opaque half still draws,
+  while the G-buffer pass skips transparent submeshes. Base Sponza's `master_material` (27 opaque
+  primitives plus one BLEND decal) and the Trees nodes keep their opaque primitives. The single
+  tinygltf/stb implementation TUs moved to `src/ThirdParty/` and compile into a `muyo_gltf_support`
+  library shared by the renderer and the asset compiler; external image decoding is disabled there so
+  importers do not decode every image a second time.
 - **Muyo moved from `11cb344` to `d636ee7` (22 commits), and the consumer to the injected device/allocator
   API** (Muyo #324, tracked by Muyo #383). `muyo_device` no longer has a process-wide `VkRenderDevice` or
   `VkMemoryAllocator`: `helloVulkan` and `GraphicsTestEnv` own one of each, construct
@@ -60,6 +99,11 @@ when such a change lands, and the renderer's own changes.
 
 ### Fixed
 
+- **Mixed opaque/transparent glTF meshes silently lost their opaque primitives** (#29). The importer
+  marked a whole geometry node transparent when one primitive used a BLEND material, and the G-buffer
+  pass only draws opaque nodes; Sponza Base's `master_material` would have disappeared. The draw lists
+  now follow each submesh's material and the G-buffer pass filters transparent submeshes, with a
+  regression case in `RenderGraphBuilderTest.cpp` that also covers the per-submesh material index.
 - **Debug `helloVulkan` aborted before its first frame** (#8, fixed in #10).
   `IMGUI_USER_CONFIG="ImGuiUserConfig.h"` was set on `imgui` and `tests` only; the config changes
   inline definitions in `imgui.h`, so the 12 other translation units that include it disagreed about

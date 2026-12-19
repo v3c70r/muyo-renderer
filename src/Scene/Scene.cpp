@@ -102,17 +102,14 @@ const DrawLists &Scene::GatherDrawLists()
             std::array<PerSubmeshData, MAX_NUM_SUBMESHES> aSubmeshDatas;
             if (GeometrySceneNode *pGeometryNode = dynamic_cast<GeometrySceneNode *>(pNode.get()))
             {
-                if (pGeometryNode->IsTransparent())
-                {
-                    drawLists.m_aDrawLists[DrawLists::DL_TRANSPARENT].push_back(pNode.get());
-                }
-                else
-                {
-                    drawLists.m_aDrawLists[DrawLists::DL_OPAQUE].push_back(pNode.get());
-                }
                 Geometry *pGeometry = pGeometryNode->GetGeometry();
                 pGeometry->SetWorldMatrix(mWorldMatrix);
 
+                // A glTF mesh can mix opaque and transparent primitives; the node-level flag cannot
+                // express that. Classify from the materials actually attached to each submesh so a
+                // transparent decal cannot remove the opaque primitives beside it (#29).
+                bool bHasOpaque = false;
+                bool bHasTransparent = false;
                 for (auto &submesh : pGeometry->getSubmeshes())
                 {
                     if (nSubmeshCount >= MAX_NUM_SUBMESHES)
@@ -125,10 +122,20 @@ const DrawLists &Scene::GatherDrawLists()
                         throw std::runtime_error("Scene: node '" + pNode->GetName() + "' submesh " +
                                                  std::to_string(nSubmeshCount) + " has no material.");
                     }
+                    if (submesh->GetMaterial().IsTransparent())
+                    {
+                        bHasTransparent = true;
+                    }
+                    else
+                    {
+                        bHasOpaque = true;
+                    }
                     // The shader indexes the material buffer with this value; the mesh index is a
                     // different table and happens to differ for most of the Mazda scene (#267).
                     aSubmeshDatas[nSubmeshCount++].nMaterialIndex = static_cast<uint32_t>(submesh->GetMaterialIndex());
                 }
+                if (bHasOpaque) drawLists.m_aDrawLists[DrawLists::DL_OPAQUE].push_back(pNode.get());
+                if (bHasTransparent) drawLists.m_aDrawLists[DrawLists::DL_TRANSPARENT].push_back(pNode.get());
             }
             // Gather light sources
             else if (LightSceneNode *pLightSceneNode = dynamic_cast<LightSceneNode *>(pNode.get()))

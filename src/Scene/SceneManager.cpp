@@ -13,18 +13,32 @@ static SceneManager s_sceneManager;
 
 SceneManager* GetSceneManager() { return &s_sceneManager; }
 
-void SceneManager::LoadSceneFromFile(const std::string& sPath)
+void SceneManager::LoadScenesFromFiles(const std::vector<std::string>& paths, const SceneImportOptions& options)
 {
-    GLTFImporter importer;
-    std::vector<Scene> scenes = importer.ImportScene(sPath);
-    for (auto& scene : scenes)
+    for (const std::string& sPath : paths)
     {
-        assert(m_mScenes.find(scene.GetName()) == m_mScenes.end());
-        m_mScenes[scene.GetName()] = std::move(scene);
+        GLTFImporter importer(options);
+        std::vector<Scene> scenes = importer.ImportScene(sPath);
+        const std::filesystem::path scenePath(sPath);
+        for (Scene& scene : scenes)
+        {
+            std::string baseName = scene.GetName();
+            if (baseName.empty()) baseName = scenePath.stem().string();
+            std::string uniqueName = baseName;
+            std::uint32_t suffix = 1;
+            while (m_mScenes.find(uniqueName) != m_mScenes.end())
+            {
+                uniqueName = baseName + " #" + std::to_string(++suffix);
+            }
+            scene.SetName(uniqueName);
+            m_mScenes.emplace(uniqueName, std::move(scene));
+        }
     }
     GetMeshResourceManager()->PrepareSimpleMeshes();
     GetMeshResourceManager()->UploadMeshData();
 }
+
+void SceneManager::LoadSceneFromFile(const std::string& sPath) { LoadScenesFromFiles({sPath}); }
 
 DrawLists SceneManager::GatherDrawLists()
 {
@@ -69,7 +83,8 @@ std::optional<AABB> SceneManager::GetWorldAABB() const
     return bounds;
 }
 
-StorageBuffer<LightData>* SceneManager::ConstructLightBufferFromDrawLists(const DrawLists& dl)
+StorageBuffer<LightData>* SceneManager::ConstructLightBufferFromDrawLists(
+    const DrawLists& dl, std::optional<float> directionalIntensityOverride)
 {
     const std::vector<const SceneNode*> lightNodes = dl.m_aDrawLists[DrawLists::DL_LIGHT];
     std::vector<LightData> lightData;
@@ -77,7 +92,12 @@ StorageBuffer<LightData>* SceneManager::ConstructLightBufferFromDrawLists(const 
     for (const SceneNode* pNode : lightNodes)
     {
         const LightSceneNode* pLightNode = static_cast<const LightSceneNode*>(pNode);
-        lightData.push_back(pLightNode->ConstructLightData());
+        LightData data = pLightNode->ConstructLightData();
+        if (directionalIntensityOverride.has_value() && pLightNode->GetLightType() == LIGHT_TYPE_DIRECTIONAL)
+        {
+            data.fIntensity = *directionalIntensityOverride;
+        }
+        lightData.push_back(data);
     }
     // Add a dummy light
     if (lightData.size() == 0)

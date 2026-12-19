@@ -2,6 +2,7 @@
 #include <vulkan/vulkan.h>
 
 #include <array>
+#include <cstdint>
 #include <glm/glm.hpp>
 #include <memory>
 #include <string>
@@ -42,7 +43,8 @@ public:
         return GetRendererDevice()->GetBufferDeviceAddress(m_materialParameters.m_pFactors->buffer());
     }
 
-    Material& LoadTexture(TextureType type, const std::string& path, const std::string& name);
+    Material& LoadTexture(TextureType type, const std::string& path, const std::string& name,
+                          std::uint32_t maxTextureSize = 0);
     Material& SetMaterialParameterFactors(const PBRMaterial& factors, const std::string& sMaterialName);
 
     // Recreate the GPU-side factor uniform buffer after the device has been recreated (tests

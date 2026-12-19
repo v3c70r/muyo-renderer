@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "name": "intel-sponza-core",
+  "captured": "2026-12-18",
+  "tool": "muyo_assetc 1.0.0",
+  "package_format": 1,
+  "profile": {
+    "max_vertices": 64,
+    "max_triangles": 126,
+    "builder_mode": "flex",
+    "optimize_level": 3
+  },
+  "note": "Counts are measured from the fetched glTF files and the packages compiled by the working-tree tool on 2026-12-18. position_entries counts POSITION accessor entries across primitives (the package vertex stream); it is not a count of unique positions. Materials and images counts include duplicates across packages (metal_door appears in base and curtains). No core input contains an alphaMode MASK material; sponza-trees LeafSpring and base dirt_decal are BLEND.",
+  "scenes": [
+    {
+      "id": "sponza-base",
+      "gltf": "main_sponza/NewSponza_Main_glTF_003.gltf",
+      "source_sha256": "e04c4c540c74bdddcbd3f590a85c14119bfd5839702246a23b3a737c0cce2400",
+      "package": "sponza-base.muyomesh",
+      "package_bytes": 96999184,
+      "package_sha256": "2f9a6a142e88ad2362e172d07b1df572a45fc5147bdfe9eb113eab8a929669b6",
+      "content_hash": "0x6e99750329f5ac63",
+      "source_hash": "0xc5f388b436922644",
+      "gltf_nodes": 155,
+      "gltf_meshes": 115,
+      "gltf_primitives": 405,
+      "triangles": 3747018,
+      "position_entries": 2049137,
+      "materials": 28,
+      "alpha_modes": {
+        "OPAQUE": 27,
+        "BLEND": 1,
+        "MASK": 0
+      },
+      "double_sided_materials": 2,
+      "images": 72,
+      "lights": 24,
+      "meshlets": 41370,
+      "meshlet_vertices": 2609387
+    },
+    {
+      "id": "sponza-ivy",
+      "gltf": "pkg_b_ivy/NewSponza_IvyGrowth_glTF.gltf",
+      "source_sha256": "22039080d6de24569f377210b8ebbe59194b5d44de777679d9d87b69ffda2c1e",
+      "package": "ivy.muyomesh",
+      "package_bytes": 118195872,
+      "package_sha256": "487a80c0152eb90682dbd00d95f280e35c256cfdaac9d4d9081585f16e69c682",
+      "content_hash": "0xfb843ca539d990ac",
+      "source_hash": "0xe3a76fa5929a0472",
+      "gltf_nodes": 2,
+      "gltf_meshes": 2,
+      "gltf_primitives": 2,
+      "triangles": 5065558,
+      "position_entries": 3268629,
+      "materials": 2,
+      "alpha_modes": {
+        "OPAQUE": 2,
+        "BLEND": 0,
+        "MASK": 0
+      },
+      "double_sided_materials": 2,
+      "images": 3,
+      "lights": 0,
+      "meshlets": 60458,
+      "meshlet_vertices": 3805537
+    },
+    {
+      "id": "sponza-curtains",
+      "gltf": "pkg_a_curtains/NewSponza_Curtains_glTF.gltf",
+      "source_sha256": "b56968aeb691970b63027ae3ffbb0d77f1d736e7bdace5c70be106d6dcfbb516",
+      "package": "curtains.muyomesh",
+      "package_bytes": 48278304,
+      "package_sha256": "1701243f96b7ede76be0a27d0ef4472560168f60ef73ced888663cb9316362a6",
+      "content_hash": "0x337411316f8e6689",
+      "source_hash": "0x54b5f272a7bdc89d",
+      "gltf_nodes": 17,
+      "gltf_meshes": 17,
+      "gltf_primitives": 43,
+      "triangles": 1997366,
+      "position_entries": 1059862,
+      "materials": 4,
+      "alpha_modes": {
+        "OPAQUE": 4,
+        "BLEND": 0,
+        "MASK": 0
+      },
+      "double_sided_materials": 4,
+      "images": 8,
+      "lights": 0,
+      "meshlets": 21507,
+      "meshlet_vertices": 1366834
+    },
+    {
+      "id": "sponza-trees",
+      "gltf": "pkg_c_trees/NewSponza_CypressTree_glTF.gltf",
+      "source_sha256": "3fef7b677e5d8ae87ac84f2e8a27a32fde9441b82bbcfd0de0a3bc6bf5e41fc9",
+      "package": "trees.muyomesh",
+      "package_bytes": 67879488,
+      "package_sha256": "a5dbd9e7de60c1b9cd5ebcfe60bb23d2dd2b11b36c267ea260b175e641564c0c",
+      "content_hash": "0xcd43605e2be1352c",
+      "source_hash": "0xa5f8bb0a19fa7a34",
+      "gltf_nodes": 5,
+      "gltf_meshes": 4,
+      "gltf_primitives": 4,
+      "triangles": 2023747,
+      "position_entries": 1714610,
+      "materials": 3,
+      "alpha_modes": {
+        "OPAQUE": 2,
+        "BLEND": 1,
+        "MASK": 0
+      },
+      "double_sided_materials": 3,
+      "images": 4,
+      "lights": 0,
+      "meshlets": 28454,
+      "meshlet_vertices": 1754202
+    }
+  ],
+  "core_totals": {
+    "gltf_nodes": 179,
+    "gltf_meshes": 138,
+    "gltf_primitives": 454,
+    "triangles": 12833689,
+    "position_entries": 8092238,
+    "materials": 37,
+    "alpha_modes": {
+      "OPAQUE": 35,
+      "BLEND": 2,
+      "MASK": 0
+    },
+    "double_sided_materials": 11,
+    "images": 87,
+    "lights": 24,
+    "package_bytes": 331352848,
+    "meshlets": 151789,
+    "meshlet_vertices": 9535960
+  }
+}

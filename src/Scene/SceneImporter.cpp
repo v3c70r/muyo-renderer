@@ -227,7 +227,6 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
                                          const tinygltf::Model &model)
 {
     std::vector<std::unique_ptr<Submesh>> vSubmeshes;
-    bool bIsMeshTransparent = false;
     bool bIsMeshEmissive = false;
 
     // Keep track of local bounding box
@@ -513,12 +512,12 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
                 {0, 0, 0, 0, 0, 0}};
 
             material.SetMaterialParameterFactors(pbrMaterial, gltfMaterial.name)
-                .LoadTexture(Material::TEX_ALBEDO, sAlbedoTexPath, sAlbedoTexName)
-                .LoadTexture(Material::TEX_NORMAL, sNormalTexPath, sNormalTexName)
-                .LoadTexture(Material::TEX_METALNESS, sMetalnessTexPath, sMetalnessTexName)
-                .LoadTexture(Material::TEX_ROUGHNESS, sRoughnessTexPath, sRoughnessTexName)
-                .LoadTexture(Material::TEX_AO, sOcclusionTexPath, sOcclusionTexName)
-                .LoadTexture(Material::TEX_EMISSIVE, sEmissiveTexPath, sEmissiveTexName);
+                .LoadTexture(Material::TEX_ALBEDO, sAlbedoTexPath, sAlbedoTexName, m_options.maxTextureSize)
+                .LoadTexture(Material::TEX_NORMAL, sNormalTexPath, sNormalTexName, m_options.maxTextureSize)
+                .LoadTexture(Material::TEX_METALNESS, sMetalnessTexPath, sMetalnessTexName, m_options.maxTextureSize)
+                .LoadTexture(Material::TEX_ROUGHNESS, sRoughnessTexPath, sRoughnessTexName, m_options.maxTextureSize)
+                .LoadTexture(Material::TEX_AO, sOcclusionTexPath, sOcclusionTexName, m_options.maxTextureSize)
+                .LoadTexture(Material::TEX_EMISSIVE, sEmissiveTexPath, sEmissiveTexName, m_options.maxTextureSize);
 
             // `pbrMaterial` is fully initialised by the braced initialiser above, so this only needs to
             // hand its texture ids to the material. The `memcpy(&pbrMaterial, &pbrMaterial, ...)` that used
@@ -533,14 +532,13 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
             }
             if (gltfMaterial.doubleSided)
             {
+                // The heap G-buffer pipeline currently uses CullMode::NONE, so every material is
+                // already drawn double-sided; there is nothing to switch in this pass. The offline
+                // package compiler records the flag per meshlet for the culling/RT path (#31).
             }
         }
 
         vSubmeshes.back()->SetMaterialIndex(material.GetMaterialIndex());
-        if (material.IsTransparent())
-        {
-            bIsMeshTransparent = true;
-        }
     }
     Geometry *pGeometry = new Geometry(vSubmeshes);
     geomNode.SetAABB({vAABBMin, vAABBMax});
@@ -553,10 +551,6 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
     pGeometry->SetWorldMatrix(glm::mat4(1.0));
     GetGeometryManager()->vpGeometries.emplace_back(pGeometry);
     geomNode.SetGeometry(pGeometry);
-    if (bIsMeshTransparent)
-    {
-        geomNode.SetTransparent();
-    }
     if (bIsMeshEmissive)
     {
         geomNode.SetEmissive();

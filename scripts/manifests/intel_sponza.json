@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "name": "intel-sponza",
+  "description": "Intel GPU Research Sponza 2022 packages used by the renderer's scene programme.",
+  "sourcePage": "https://www.intel.com/content/www/us/en/developer/topic-technology/graphics-research/samples.html",
+  "license": "Creative Commons Attribution 4.0 International (CC BY 4.0); see each package's credits_license.txt",
+  "destination": ".cache/assets/intel_sponza",
+  "downloads": ".cache/assets/downloads",
+  "defaultGroups": ["core"],
+  "groups": {
+    "core": ["sponza-base", "sponza-ivy", "sponza-curtains", "sponza-trees"],
+    "lighting": ["sponza-base", "sponza-candles"]
+  },
+  "packages": [
+    {
+      "id": "sponza-base",
+      "title": "Intel Sponza 2022 base",
+      "url": "https://cdrdv2.intel.com/v1/dl/getContent/830833",
+      "file": "main_sponza.zip",
+      "bytes": 3987608266,
+      "sha256": "b8bb853884ab1566b3beb35666bd09882a4e0dc16661e4684e103792cf0229b9",
+      "scene": "main_sponza/NewSponza_Main_glTF_003.gltf",
+      "credits": "main_sponza/credits_license.txt"
+    },
+    {
+      "id": "sponza-ivy",
+      "title": "Sponza add-on: Ivy",
+      "url": "https://cdrdv2.intel.com/v1/dl/getContent/726656",
+      "file": "ivy.zip",
+      "bytes": 1383921436,
+      "sha256": "e1e2dfacf3db023e8674092fbe81f0d47e361d4ecf1d798802b23ed5d8d4c052",
+      "scene": "pkg_b_ivy/NewSponza_IvyGrowth_glTF.gltf",
+      "credits": "pkg_b_ivy/credits_license.txt"
+    },
+    {
+      "id": "sponza-curtains",
+      "title": "Sponza add-on: Colorful Curtains",
+      "url": "https://cdrdv2.intel.com/v1/dl/getContent/726650",
+      "file": "curtains.zip",
+      "bytes": 786898766,
+      "sha256": "3ba96e967c8f5ad0a133309cedb342e3563f9cccb42d04e188f55c0f2125bb65",
+      "scene": "pkg_a_curtains/NewSponza_Curtains_glTF.gltf",
+      "credits": "pkg_a_curtains/credits_license.txt"
+    },
+    {
+      "id": "sponza-trees",
+      "title": "Sponza add-on: Cypress Trees",
+      "url": "https://cdrdv2.intel.com/v1/dl/getContent/726662",
+      "file": "trees.zip",
+      "bytes": 951147802,
+      "sha256": "72263ee9e26b96b72e86718c900274f6acfd767097806c03fbb36177ecd8e6d7",
+      "scene": "pkg_c_trees/NewSponza_CypressTree_glTF.gltf",
+      "credits": "pkg_c_trees/credits_license.txt"
+    },
+    {
+      "id": "sponza-candles",
+      "title": "Sponza add-on: Emissive Candles",
+      "url": "https://cdrdv2.intel.com/v1/dl/getContent/726676",
+      "file": "candles.zip",
+      "bytes": 3190731713,
+      "sha256": "f8a43d972f377e7eb25e52fdc92faed425ad001a4516e0ecef436ff2f8663396",
+      "scene": "pkg_d_10k_candles/NewSponza_4_Combined_glTF.gltf",
+      "credits": "pkg_d_10k_candles/credits_license.txt"
+    }
+  ]
+}
