@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -42,7 +43,10 @@ public:
     /// Arms the seam for the next construction, which consumes it. Test-only.
     static void FailNextConstructionForTest(ConstructionFailure failure) { s_nextConstructionFailure = failure; }
 
-    GraphicsTestEnv()
+    /// @param bRequestMeshShader Request `VK_EXT_mesh_shader` (meshShader only, taskShader off) when the
+    ///        device reports the feature. Off by default: the stage-filter test asserts the default
+    ///        fixture's device has no mesh stage, and only mesh-pipeline tests need the tier.
+    explicit GraphicsTestEnv(bool bRequestMeshShader = false) : m_bRequestMeshShader(bRequestMeshShader)
     {
         // The destructor does not run when a constructor throws, so a failure after the instance, surface or
         // device exists has to tear down here instead of leaking it (#278).
@@ -120,12 +124,24 @@ private:
             }
         }
 
-        // Request the heap extension chain only when the selected device reports both extensions and both
-        // features. A test host that requested them unconditionally would turn an unsupported CI device
-        // into a red build before the probe could record the unsupported row; the probe itself skips with
-        // the reason, and the [test device] line says whether this run exercised the heap path.
+        // Request the optional mesh tier only from the mesh fixture, and the heap extension chain only when
+        // the selected device reports both extensions and both features. A test host that requested them
+        // unconditionally would turn an unsupported CI device into a red build before the case could skip;
+        // the [test device] line says what this run exercised.
         std::vector<const char *> deviceExtensions = GetTestDeviceExtensions();
         std::vector<void *> deviceFeatures = GetTestDeviceFeatures();
+        if (m_bRequestMeshShader && DeviceSupportsMeshShader())
+        {
+            if (std::find(deviceExtensions.begin(), deviceExtensions.end(), VK_EXT_MESH_SHADER_EXTENSION_NAME) ==
+                deviceExtensions.end())
+            {
+                deviceExtensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+            }
+            m_meshShaderFeatures =
+                VkPhysicalDeviceMeshShaderFeaturesEXT{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+            m_meshShaderFeatures.meshShader = VK_TRUE;
+            deviceFeatures.push_back(&m_meshShaderFeatures);
+        }
         if (DeviceSupportsDescriptorHeap())
         {
             deviceExtensions.push_back(VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME);
@@ -195,6 +211,10 @@ private:
                 << "/" << pDevice->GetDescriptorSize(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) << "/"
                 << pDevice->GetDescriptorSize(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) << "/"
                 << pDevice->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
+                << ", mesh: meshShader=" << (pDevice->IsMeshShaderSupported() ? "supported" : "unsupported")
+                << (pDevice->IsMeshShaderEnabled() ? " (enabled)" : " (not enabled)")
+                << ", taskShader=" << (pDevice->IsTaskShaderSupported() ? "supported" : "unsupported")
+                << (pDevice->IsTaskShaderEnabled() ? " (enabled)" : " (not enabled)")
                 << ", maxPushData=" << heapProperties.maxPushDataSize << " - "
                 << (pDevice->IsComputeQueueDedicated() ? "dedicated compute family present, cross-queue path exercised"
                                                        : "single queue family, cross-queue path NOT exercised")
@@ -280,6 +300,9 @@ private:
     }
 
     VkSurfaceKHR m_surface = VK_NULL_HANDLE;
+    bool m_bRequestMeshShader = false;
+    VkPhysicalDeviceMeshShaderFeaturesEXT m_meshShaderFeatures{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
 
     // Construction steps whose teardown must not run before the step completed. Each flag is set only after
     // its step returns; a step that fails part-way fails through `VK_ASSERT`, which aborts the process, so
@@ -342,6 +365,42 @@ private:
         return heapFeatures.descriptorHeap == VK_TRUE && untypedFeatures.shaderUntypedPointers == VK_TRUE;
     }
 
+    /// @return True when the selected device exposes VK_EXT_mesh_shader and reports the meshShader feature.
+    ///
+    /// Queried before the extension is requested, so the mesh fixture can skip on a device without the
+    /// tier instead of failing device creation for the whole suite.
+    bool DeviceSupportsMeshShader()
+    {
+        VkPhysicalDevice physicalDevice = m_device.GetPhysicalDevice();
+        uint32_t nExtensionCount = 0;
+        if (vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &nExtensionCount, nullptr) != VK_SUCCESS)
+        {
+            return false;
+        }
+        std::vector<VkExtensionProperties> extensions(nExtensionCount);
+        if (vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &nExtensionCount, extensions.data()) !=
+            VK_SUCCESS)
+        {
+            return false;
+        }
+        bool bHasExtension = false;
+        for (const VkExtensionProperties &extension : extensions)
+        {
+            if (std::strcmp(extension.extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME) == 0)
+            {
+                bHasExtension = true;
+                break;
+            }
+        }
+        if (!bHasExtension) return false;
+
+        VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        query.pNext = &meshFeatures;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &query);
+        return meshFeatures.meshShader == VK_TRUE;
+    }
+
     // Device extensions required by the tests. Ray tracing must be requested here so the
     // acceleration-structure / SBT pools created by the memory allocator are valid.
     static const std::vector<const char *> &GetTestDeviceExtensions()
@@ -375,6 +434,14 @@ private:
         }();
         return features;
     }
+};
+
+/// Test fixture whose device requests VK_EXT_mesh_shader (meshShader only; taskShader stays off), so
+/// mesh-pipeline cases run without changing the default fixture's stage set.
+class GraphicsMeshTestEnv : public GraphicsTestEnv
+{
+public:
+    GraphicsMeshTestEnv() : GraphicsTestEnv(/*bRequestMeshShader=*/true) {}
 };
 
 class GraphicsTestEnvMazdaScene : public GraphicsTestEnv

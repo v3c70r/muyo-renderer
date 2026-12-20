@@ -179,6 +179,16 @@ set(MESHOPT_INSTALL OFF CACHE BOOL "" FORCE)
 add_subdirectory(${MUYO_RENDERER_ROOT}/thirdparty/meshoptimizer)
 include_directories(${MUYO_RENDERER_ROOT}/thirdparty/meshoptimizer/src)
 
+## Runtime mesh-package loader.
+#
+# The package format and its meshoptimizer decode path are a renderer dependency now that the GPU
+# meshlet path consumes .muyomesh packages (#34); the offline glTF->meshlet compiler stays in
+# `muyo_assets` (top-level only) so an embedder of the renderer does not pull in tinygltf/stb.
+add_library(muyo_meshpackage STATIC src/Assets/MeshPackage.cpp)
+target_include_directories(muyo_meshpackage PUBLIC ${MUYO_RENDERER_ROOT}/src/Assets)
+target_compile_features(muyo_meshpackage PUBLIC cxx_std_20)
+target_link_libraries(muyo_meshpackage PRIVATE meshoptimizer)
+
 # ── The renderer ─────────────────────────────────────────────────────────────
 # The engine's former `muyo` target, minus the libraries: host, scene, resources and debug UI. The two
 # bottom layers come from Muyo as `muyo_rg` + `muyo_device` (#318).
@@ -226,6 +236,9 @@ target_link_libraries(muyo_renderer
     PUBLIC
         muyo_rg
         muyo_device
+        # MeshletScene's public API takes a loaded MeshPackage, so consumers of the renderer need the
+        # loader's header and decode path too.
+        muyo_meshpackage
         # `src/WindowGLFW.h` is part of this library's public include surface and includes
         # `GLFW/glfw3.h`, so a consumer of the host layer needs GLFW's headers and its link edge.
         # Muyo's engine target supplied this with the plain (PUBLIC-by-default) link signature.
@@ -259,10 +272,10 @@ target_compile_definitions(muyo_renderer PUBLIC IMGUI_USER_CONFIG="ImGuiUserConf
 # ── Applications ─────────────────────────────────────────────────────────────
 if (MUYO_RENDERER_TOP_LEVEL)
     # ── Offline asset compiler ───────────────────────────────────────────────
-    # The meshlet compiler and its package loader are a separate library so the app and the embedded
-    # renderer never link them. Only the tool and the suite consume them (#31).
+    # The offline glTF->meshlet compiler stays top-level; the package loader it writes is the separate
+    # `muyo_meshpackage` runtime library linked by the renderer (#34). Only the tool and the suite
+    # consume the compiler itself (#31).
     add_library(muyo_assets STATIC
-        src/Assets/MeshPackage.cpp
         src/Assets/MeshletCompiler.cpp)
     target_include_directories(muyo_assets
         PUBLIC
@@ -272,7 +285,7 @@ if (MUYO_RENDERER_TOP_LEVEL)
             ${MUYO_RENDERER_ROOT}/thirdparty/tinygltf
             ${MUYO_RENDERER_ROOT}/thirdparty/stb)
     target_compile_features(muyo_assets PUBLIC cxx_std_20)
-    target_link_libraries(muyo_assets PRIVATE meshoptimizer muyo_gltf_support)
+    target_link_libraries(muyo_assets PUBLIC muyo_meshpackage PRIVATE meshoptimizer muyo_gltf_support)
 
     add_executable(muyo_assetc tools/muyo_assetc/main.cpp)
     target_link_libraries(muyo_assetc PRIVATE muyo_assets)
@@ -435,6 +448,7 @@ if (MUYO_RENDERER_TOP_LEVEL)
         src/tests/RenderGraphPipelineCacheTests.cpp
         src/tests/RenderGraphShaderCacheTests.cpp
         src/tests/RenderGraphTracePageSelectionTests.cpp
+        src/tests/MeshletVisibilityTests.cpp
         src/tests/SceneBoundsTest.cpp
         src/tests/SceneImporterTests.cpp
         src/tests/ShaderReflectionTests.cpp
