@@ -10,6 +10,30 @@ when such a change lands, and the renderer's own changes.
 
 ### Added
 
+- **GPU-driven geometry slice 1: meshlet GPU data, GPU culling and mesh-shader visibility** (#34, Muyo M1).
+  The renderer now consumes `.muyomesh` packages in a first headless GPU meshlet path. The runtime package
+  loader is split into `muyo_meshpackage` (the offline glTF compiler stays top-level in `muyo_assets`), and
+  `MeshletScene` flattens packages into positions, meshlet vertex/triangle streams, GPU bounds and
+  `(instance, meshlet)` candidates; package profile, contiguous meshlet grouping and stream ranges are
+  validated transactionally, and the scene is frozen at `Upload()` (24-bit instance limit included).
+  `MeshletVisibilityPass` adds a compute cull node (sphere-vs-frustum plus perspective normal-cone, cone
+  skipped for double-sided meshlets) that writes
+  `VkDrawMeshTasksIndirectCommandEXT` commands/count and a parallel draw-data array, consumed by a
+  mesh+fragment visibility node through `SV_DrawIndex` and `vkCmdDrawMeshTasksIndirectCountEXT`. The pass
+  writes two R32_UINT ID targets (meshlet; instance + triangle packing) and a D32 reversed-Z depth target
+  (clear 0, `CompareOp::GREATER`). Culling stays conservative for arbitrary affine instances: the sphere
+  bound uses column lengths for orthogonal axes and the Frobenius norm for shear, the normal cone is tested
+  only for similarity transforms and transforms its axis with the adjugate (so reflections flip geometric
+  facing correctly); non-uniform/sheared instances skip the cone test. The fragment stage is GLSL so
+  `perprimitiveEXT` emits the interface decoration Slang 2026.17 omits on fragment inputs (slang #7019).
+  Tests compare GPU culling against a CPU reference (frustum, cone/backface, double-sided, uniform,
+  non-uniform, mirrored and sheared instance transforms, and all-visible capacity), compare GPU IDs and
+  depth against a CPU rasterizer at 64×64 (non-identity instance, a compiler-produced package, a
+  64-vertex/98-triangle profile meshlet and multiple packages), and cover count reset, empty candidate
+  lists, repeated builder use, rejected ungrouped/oversized packages and post-upload mutation. This slice
+  is headless: app/scene-node wiring, debug resolve, alpha-mask
+  bucketing, Hi-Z/two-phase visibility, BDA draw records and the input-assembly reference remain stacked
+  follow-ups; `helloVulkan` still renders its legacy GBUFFER path.
 - **Offline meshlet compiler and versioned mesh package** (#31). A top-level-only `muyo_assetc`
   target converts ASCII glTF/GLB primitives to Meshoptimizer-compressed meshlet packages:
   per-primitive meshes, meshlet vertex/triangle ranges, bounding spheres and normal cones,

@@ -83,6 +83,11 @@ request them at `CreateDevice`, and the RT heap graph cases and B0 probe pass th
 device address (Muyo M5), so they run on implementations whose acceleration-structure descriptor is
 16 bytes.
 
+The suite's `[MeshletVisibility]` cases use a separate fixture that requests `VK_EXT_mesh_shader` and
+exercise the first GPU-driven meshlet slice: `.muyomesh` package upload, GPU frustum/cone culling,
+indirect mesh-shader rasterisation and a CPU reference for culling, IDs and reversed-Z depth. They skip
+on a device without the mesh-shader tier; `helloVulkan` does not use this path yet.
+
 ## Capture
 
 See [`docs/Capture.md`](docs/Capture.md) for the RenderDoc capture recipe on a Wayland session and the

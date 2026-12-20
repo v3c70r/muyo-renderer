@@ -5,9 +5,11 @@ is documented in [`MeshPackageFormat.md`](MeshPackageFormat.md). This page cover
 fetched, what the compiler produces, the measured core-scene fingerprint, how to load the core scene
 in `helloVulkan`, and what is still deliberately missing.
 
-The renderer does **not** yet consume `.muyomesh` packages in its GPU path. `helloVulkan` still imports
-glTF geometry for rendering; the compiler and package are the input to the mesh-shader work tracked by
-the phase-1 geometry item. The measured core scene below is the common reference for both paths.
+`helloVulkan` does **not** yet consume `.muyomesh` packages in its shipping frame path; it still imports
+glTF geometry for rendering. The renderer's first headless GPU meshlet path (`MeshletScene` /
+`MeshletVisibilityPass`) does consume the packages, and its tests cover GPU culling and mesh-shader
+visibility against CPU references; app/scene-node wiring is the next stacked slice. The measured core
+scene below is the common reference for both paths.
 
 ## 1. What is in the tree
 
@@ -16,7 +18,8 @@ the phase-1 geometry item. The measured core scene below is the common reference
 | [`scripts/manifests/intel_sponza.json`](../scripts/manifests/intel_sponza.json) | URLs, byte sizes, SHA-256s, extraction paths and notices for the Sponza packages |
 | [`scripts/fetch_assets.py`](../scripts/fetch_assets.py) | Stdlib-only download, hash verify, select extraction and provenance writer |
 | [`tools/muyo_assetc/`](../tools/muyo_assetc/) | Offline glTF/GLB → `.muyomesh` compiler and package inspector |
-| [`src/Assets/`](../src/Assets/) | Versioned package format (`MeshPackage.*`) and meshlet compiler (`MeshletCompiler.*`) |
+| [`src/Assets/`](../src/Assets/) | Versioned package format (`MeshPackage.*`, split into the `muyo_meshpackage` runtime loader) and offline meshlet compiler (`MeshletCompiler.*` in `muyo_assets`) |
+| [`src/RenderResources/MeshletScene.*`](../src/RenderResources/) and [`MeshletVisibilityPass.*`](../src/RenderResources/) | Runtime package consumer and first headless GPU meshlet visibility pass; covered by `src/tests/MeshletVisibilityTests.cpp` |
 | [`src/ThirdParty/`](../src/ThirdParty/) | The single tinygltf + stb implementation, shared by the renderer and the compiler |
 | [`scripts/fingerprints/intel_sponza_core.json`](../scripts/fingerprints/intel_sponza_core.json) | Machine-readable measured fingerprint for the core scene |
 | [`docs/MeshPackageFormat.md`](MeshPackageFormat.md) | Package layout, flags, hashing, compression and rejection contract |
@@ -271,7 +274,7 @@ DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.
 
 | Area | Current state | Required for the stated delivery |
 | --- | --- | --- |
-| Mesh-shader consumption | `helloVulkan` renders glTF geometry; `.muyomesh` is validated offline only. Muyo M1 landed mesh-shader graph pipelines in `5c32a7f`; the renderer does not use them yet | Feed packages into the mesh/visibility path; Muyo M1 is available, M13 and tracker #34 remain |
+| Mesh-shader consumption | `helloVulkan` renders glTF geometry. Muyo M1 landed mesh-shader graph pipelines in `5c32a7f`; the renderer's `MeshletScene` / `MeshletVisibilityPass` now consume `.muyomesh` in headless GPU tests (culling + mesh-shader visibility), but the app does not use the path yet | Wire packages into the app's mesh/visibility path with debug resolve; Muyo M13 and tracker #34 remain |
 | Alpha-mask testing | No imported material is `MASK`; `GLTFImporter` rejects `MASK`; no discard shader | Resolve the Trees `LeafSpring` BLEND-vs-MASK question (§3.1) and add alpha-test/shader support (#29) |
 | Transparency | `BLEND` submeshes are skipped by the G-buffer; no transparent pass | Transparent draw path + ordering/blending, or a derived material policy (#29) |
 | KTX2/BCn | Not implemented; uncompressed RGBA8 with mips and `--max-texture-size` is the bring-up path | libktx v4.4.2/`toktx`, BCn transport, format-aware upload/sampling (#2/#30) |
@@ -282,50 +285,81 @@ DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.
 | Scene lights | GlTF lights import with authored intensity; base is all zero; Candles not extracted | Lighting variant/Candles import and the final light model |
 
 The follow-up order matters: the alpha-mode question and the KTX2/mip/VRAM target are prerequisite
-decisions for calling the Sponza delivery complete, while the geometry package path is now unblocked on
-the Muyo side (M1 landed) but still needs the renderer's mesh/visibility wiring (#34). The offline package
-and fingerprints above are usable for both.
+decisions for calling the Sponza delivery complete. The geometry package path is unblocked on the Muyo side
+(M1 landed) and has a headless GPU visibility slice in the renderer, but still needs app/scene-node wiring
+and debug resolve (#34). The offline package and fingerprints above are usable for both.
 
-## 6. Verification (RDNA2 host; asset slice 2026-12-18, Muyo sync 2026-12-20)
+## 6. Verification (RDNA2 host; asset slice 2026-12-18, Muyo sync and meshlet slice 2026-12-20)
 
 - **Build:** Debug and Release configure/build against Vulkan SDK 1.4.363.0 in both the default and
-  `-DFEATURE_RAY_TRACING=ON` configurations; no new warnings in changed sources. Muyo is pinned at
-  `5c32a7f` since 2026-12-20.
+  `-DFEATURE_RAY_TRACING=ON` configurations (`helloVulkan`, `muyo_assetc`, `tests`, `Shaders`), including
+  the new `muyo_meshpackage` runtime loader and meshlet shaders; no new warnings in changed sources. Muyo
+  is pinned at `5c32a7f` since 2026-12-20.
 - **Offline packages:** all four core packages pass `muyo_assetc --inspect` (header, content hash,
   section layout, codecs and structural validation). The compile itself rejects a triangle partition
   that does not account for every source triangle exactly once. A second compile of base Sponza with
   the current tool produced a byte-identical 96,999,184-byte package (same SHA-256
   `2f9a6a14…69b6`); reported package hashes are in `scripts/fingerprints/intel_sponza_core.json`.
-- **Full GPU suite after the Muyo `5c32a7f` sync:** `./tests` on RADV REMBRANDT (Radeon 680M, Vulkan
+- **Full GPU suite after the meshlet visibility slice:** `./tests` on RADV REMBRANDT (Radeon 680M, Vulkan
   1.4.363, Mesa 26.3.1, `VK_EXT_descriptor_heap` enabled, dedicated compute family):
-  - Debug default: **141 cases / 141 passed, 39,849 assertions**; Release default: **141 / 141,
-    39,849 assertions**;
-  - Debug with `-DFEATURE_RAY_TRACING=ON`: **147 cases / 147 passed, 39,959 assertions**; Release RT:
-    **147 / 147, 39,959 assertions**.
-  - No case skips on this device. The five RT heap graph cases and the B0 probe now execute through
-    root-data TLAS addresses instead of skipping on the 16-byte AS descriptor. The `[RayTracing]` subset
-    is 5 cases / 109 assertions; the B0 probe is 1 case / 1 assertion. `testPrimary.rgen.heap.spv` and
-    `heapProbe.rgen.heap.spv` carry `OpConvertUToAccelerationStructureKHR` and no acceleration-structure
-    heap-descriptor path.
+  - Debug default: **151 cases / 151 passed, 39,982 assertions**; Release default: **151 / 151,
+    39,982 assertions**;
+  - Debug with `-DFEATURE_RAY_TRACING=ON`: **157 cases / 157 passed, 40,092 assertions**; Release RT:
+    **157 / 157, 40,092 assertions**.
+  - No case skips on this device. The `[MeshletVisibility]` subset is **10 cases / 133 assertions**; the
+    `[RayTracing]` subset remains 5 cases / 109 assertions and the B0 root-data probe 1 case / 1 assertion.
   - The debug callback intentionally triggers the one expected `VUID-vkWaitForFences-pFences-parameter`
     validation error; no other validation error was reported. This includes the `[AssetCompiler]`,
-    `[TextureMips]`, `[Scene]`, `[RayTracing]` and `[DescriptorHeap]` cases.
-  - **Before the sync (Muyo `d636ee7`, asset-slice commit `3f27ba4`):** default 141 cases (140 passed,
-    1 skipped) / 39,852 assertions; RT 147 cases (142 passed, 5 skipped) / 39,863 assertions. Muyo
-    M4–M6 and the renderer migration remove those skips; the figures are retained for comparison.
+    `[TextureMips]`, `[Scene]`, `[RayTracing]`, `[DescriptorHeap]` and `[MeshletVisibility]` cases.
+- **Meshlet visibility slice (headless, Muyo M1):** the ten `[MeshletVisibility]` cases exercise
+  `MeshletScene` + `MeshletVisibilityPass` on RDNA2:
+  - GPU culling matches the CPU reference for a front camera (frustum rejects far-side triangles and
+    keeps both origin copies), a camera behind the plane (normal-cone culling rejects the single-sided
+    copy and keeps the double-sided copy), a camera looking away (count 0, all pixels left at the
+    background sentinel, depth 0), a side camera, a translated instance and the all-visible case at
+    command capacity (5/5 candidates).
+  - Affine-transform handling is conservative and matches the CPU reference: orthogonal axes use the
+    largest column length for the sphere and shears use the Frobenius bound; the normal cone is tested
+    only for similarity transforms, with its axis transformed by the adjugate so a reflected instance
+    flips geometric facing. Front/rear cameras over identity, non-uniform-scale, mirrored-X and sheared
+    instances produce the expected visible sets (3/4 each); non-similarity instances skip cone culling.
+  - IDs and depth match a CPU rasterizer at 64×64 on every non-edge pixel: 3,710 checked pixels in the
+    synthetic two-meshlet/non-identity-instance case (514 geometry, 3,196 background; zero ID, topology
+    or depth mismatches), 3,173 checked pixels in the `assets/triangle/scene.gltf` compiler-produced
+    package case (415 geometry, 2,758 background; 3 meshlets of 40 vertices / 20 triangles each; zero
+    mismatches), 1,838 checked pixels for a 64-vertex / 98-triangle profile meshlet (990 geometry, 848
+    background; all workgroup loop iterations exercised; zero mismatches) and 3,824 checked pixels when
+    two packages compose in one scene (288 geometry, 3,536 background; zero mismatches).
+  - An empty candidate list submits no draw and leaves the sentinel/depth clear; reusing one builder
+    for two executions keeps the draw count at 1 and reproduces the same draw data, proving the GPU
+    count reset and pipeline/cache reuse. Package validation rejects an oversized profile and a package
+    whose meshlet table is not contiguous per mesh without mutating the scene; upload freezes the scene
+    against further package/instance addition and a second upload. The pass submits one indirect
+    mesh-task draw and performs no GPU-to-CPU readback; readback is test-only.
+  - The raster pipeline uses `CullMode::NONE`; the only facing decision in this slice is the whole-meshlet
+    normal-cone test, so individual back-facing triangles of a surviving meshlet still rasterise.
+- **Muyo `5c32a7f` sync only (before the meshlet slice):** Debug and Release default were **141 cases /
+  141 passed, 39,849 assertions**; Debug and Release RT were **147 cases / 147 passed, 39,959
+  assertions**. The five previously skipped RT heap/AS cases now executed through root-data TLAS
+  addresses. The full RT build's device line reports `accelerationStructure=enabled
+  rayTracingPipeline=enabled`; `testPrimary.rgen.heap.spv` and `heapProbe.rgen.heap.spv` carry
+  `OpConvertUToAccelerationStructureKHR` and no acceleration-structure heap-descriptor path.
 - **RT build sanity:** `helloVulkan` built with `-DFEATURE_RAY_TRACING=ON` ran for 20 s on the 680M with
   `accelerationStructure=enabled rayTracingPipeline=enabled`; `assets/mazda_mx-5_spot` imported
   (71 textures at the 512 cap), with no validation error. This verifies the runtime-tier request path,
-  not a visual RT render.
+  not a visual RT render; the meshlet slice is not wired into `helloVulkan` yet.
 - **Visual import:** core scene rendered on the 680M at 1920×1080, 1024 texture cap, preview sun 20,
   `PhysCamera001` view; the captured frame is `.cache/screenshots/sponza-core-import.png`. This frame was
-  captured on the 2026-12-18 asset slice (Muyo `d636ee7`); the Muyo sync did not alter the asset import
-  path or re-capture it. This is import and texture/geometry binding evidence; the scene is not yet
-  visually complete (leaves and lighting).
+  captured on the 2026-12-18 asset slice (Muyo `d636ee7`); the Muyo sync and meshlet slice did not alter
+  the app's asset import path or re-capture it. This is import and texture/geometry binding evidence; the
+  scene is not yet visually complete (leaves and lighting).
+- **Before the sync (Muyo `d636ee7`, asset-slice commit `3f27ba4`):** default 141 cases (140 passed,
+  1 skipped) / 39,852 assertions; RT 147 cases (142 passed, 5 skipped) / 39,863 assertions. Muyo
+  M4–M6 and the renderer migration remove those skips; the figures are retained for comparison.
 - **Prior RDNA4 row (2026-12-18, pre-sync snapshot):** the tree at `3f27ba4` (Muyo `d636ee7`) was rebuilt
   and tested on `qgu-big-brain` GPU0 (Mesa 26.3.2, SDK/loader/VVL 1.4.363) in Debug and Release, default
   and RT, and passed the pre-sync rows (141 cases / 140 passed / 1 skipped; 147 / 142 passed / 5 skipped).
-  That row predates M4–M6; RDNA4 was not re-run for this sync. Details remain on Muyo
+  That row predates M4–M6 and the meshlet slice; RDNA4 was not re-run for either. Details remain on Muyo
   [#408](https://github.com/v3c70r/Muyo/issues/408).
-- **Not measured:** RDNA3 row, post-sync RDNA4 row, frame timing, VRAM high-water marks, KTX2 memory
-  and the meshlet GPU path; no performance numbers are claimed for them.
+- **Not measured:** RDNA3 row, post-sync RDNA4 row, frame timing, VRAM high-water marks, KTX2 memory and
+  sustained meshlet/culling performance; no performance numbers are claimed for them.
