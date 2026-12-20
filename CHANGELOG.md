@@ -57,6 +57,25 @@ when such a change lands, and the renderer's own changes.
 
 ### Changed
 
+- **Muyo moved from `d636ee7` to `5c32a7f` (11 commits): runtime RT tiers, root-data acceleration
+  structures and mesh-shader pipelines.** The range lands Muyo M1 (#397), M2 timings (#197), M3 reduced
+  (#407), M4 (#398), M5 (#399), M6 phase-3 minimum (#400), M9 (#401), M12a/M12b (#404) and G1 (#406).
+  Consumer-visible changes and the renderer adaptation:
+  - **M4 (#398):** ray query, acceleration structures and the RT pipeline are runtime tiers;
+    `FEATURE_RAY_TRACING` no longer gates the Muyo libraries. The renderer keeps the option for its own
+    app and suite: CMake now applies the definition to `muyo_renderer`, `helloVulkan` and `tests` (the
+    library's vertex/index buffers add the BDA/AS-build-input usage and the upload ordering only in an RT
+    build), `helloVulkan` requests the RT extensions and lets `CreateDevice` enable their primary
+    features (the pre-`CreateDevice` `IsRayTracingSupported()` check is gone), and `DescriptorHeapService`'s
+    direct-AS case is gated by runtime tier support rather than the build flag.
+  - **M5/M6 (#399/#400):** `AccelerationStructure` implements the new
+    `IGraphAccelerationStructure::GetBackingBufferUsage()` from its BVH buffer. The RT graph ray-generation
+    shader and the B0 descriptor-heap probe carry the TLAS as a root-data device address and convert it
+    with `OpConvertUToAccelerationStructureKHR` instead of loading a heap AS descriptor. The five RT heap
+    graph cases and the B0 probe now run on the 16-byte-AS RADV row instead of skipping. Barrier-helper
+    tests follow Muyo's queue-dependent AS read stages and the mesh+task node-shape error wording.
+  - M1 mesh-shader pipelines, M2 GPU timing, M12 subresource ranges and G1 reversed-Z depth clears are
+    additive in Muyo; the renderer does not consume them yet (tracked by #34/#32/#30 and later work).
 - **Per-submesh transparency and texture implementation ownership** (#29). The draw-list builder now
   classifies a geometry node from the materials on its submeshes instead of a node-level flag: a node
   with both opaque and transparent primitives appears in both lists and its opaque half still draws,

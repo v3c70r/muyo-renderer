@@ -170,9 +170,9 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv, "DescriptorHeapService: AS direct decisi
     {
         SKIP("descriptor heap not enabled on this device; B1a records the row as a gap, not a pass");
     }
-    if (!device->IsRayTracingSupported())
+    if (!device->IsAccelerationStructureSupported())
     {
-        SKIP("ray tracing is not enabled in this configuration; AS coverage needs the RT build");
+        SKIP("acceleration-structure tier is not supported on this device");
     }
     auto service = CreateService();
     const VkDeviceSize size = device->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);

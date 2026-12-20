@@ -205,15 +205,16 @@ void ConvertCameraNode(RenderGraphNodeCreateInfo& node, const char* cameraHandle
 }
 
 #ifdef FEATURE_RAY_TRACING
-/// B1b-5b-5: per-view inverse matrices for the RT heap variants, plus the TLAS and output heap indices.
-/// The inverses live at bytes 128/192 of PerViewData in the legacy constant buffer; pushing them in the
-/// same order with the same RowMajor/stride-16 layout reproduces the bytes the shader reads. The rgen then
-/// addresses the TLAS and output image through heap handles.
+/// B1b-5b-5: per-view inverse matrices for the RT heap variants, plus the TLAS device address and output
+/// heap index. The inverses live at bytes 128/192 of PerViewData in the legacy constant buffer; pushing
+/// them in the same order with the same RowMajor/stride-16 layout reproduces the bytes the shader reads.
+/// Muyo M5 (#399) passes the TLAS as a root-data address and the rgen converts it with
+/// OpConvertUToAccelerationStructureKHR; the output image remains a heap handle.
 struct RayPush
 {
     GPU_MAT4 mViewInv;
     GPU_MAT4 mProjInv;
-    uint32_t tlas[2];
+    VkDeviceAddress tlasAddress;
     uint32_t output[2];
 };
 static_assert(sizeof(RayPush) == 144, "RayPush must match the 144-byte RT push block");
@@ -223,12 +224,9 @@ static_assert(sizeof(RayPush) == 144, "RayPush must match the 144-byte RT push b
 void ConvertRayTracingNode(RenderGraphNodeCreateInfo& node, const char* cameraHandle, const char* tlasHandle,
                            const char* outputHandle)
 {
-    const VkDeviceSize asDescriptorSize =
-        GetRendererDevice()->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
-    if (!GetRendererDevice()->IsDescriptorHeapEnabled() || asDescriptorSize != 8)
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
-        SKIP("descriptor heap with an 8-byte AS descriptor is needed for the RT heap path; this device reports " +
-             std::to_string(asDescriptorSize) + " bytes");
+        SKIP("descriptor heap not enabled on this device; the RT heap path needs it");
     }
 
     bool bCameraFound = false;
@@ -269,11 +267,10 @@ void ConvertRayTracingNode(RenderGraphNodeCreateInfo& node, const char* cameraHa
         push.mProjInv = pPerView->mProjInv;
         pWritableCamera->Unmap();
 
-        const std::optional<uint32_t> tlasIndex = context.GetHeapIndex(tlasHandle, ResourceUsage::ACCEL_STRUCTURE);
         const std::optional<uint32_t> outputIndex = context.GetHeapIndex(outputHandle, ResourceUsage::STORAGE_IMAGE);
-        REQUIRE(tlasIndex.has_value());
         REQUIRE(outputIndex.has_value());
-        push.tlas[0] = *tlasIndex;
+        push.tlasAddress = context.GetAccelerationStructureAddress(tlasHandle);
+        REQUIRE(push.tlasAddress != 0);
         push.output[0] = *outputIndex;
         context.PushData(0, std::as_bytes(std::span{&push, 1}));
         if (originalExecute) originalExecute(context);
@@ -1591,7 +1588,7 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: a node's shape and its at
                                                                     .shaderNames = {"forward.vert.slang"},
                                                                     .execute = [](RenderGraphNodeContext&) {}}),
                           Catch::Matchers::ContainsSubstring("'HalfPipeline'") &&
-                              Catch::Matchers::ContainsSubstring("vertex and a fragment"));
+                              Catch::Matchers::ContainsSubstring("2 shaders (vertex + fragment"));
     }
     SECTION("a compute node with two shaders is rejected")
     {
@@ -2141,7 +2138,7 @@ TEST_CASE("RenderGraphBuilder: an acceleration-structure build is ordered agains
                             .kind = ResourceKind::ACCELERATION_STRUCTURE};
 
     const ResolvedResourceUse buildUse = ResolveResourceUse(build);
-    const ResolvedResourceUse traceUse = ResolveResourceUse(trace);
+    const ResolvedResourceUse traceUse = ResolveResourceUse(trace, QueueType::RAY_TRACING);
     CHECK(buildUse.stages == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
     CHECK(buildUse.access == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
     CHECK(traceUse.access == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
@@ -2171,7 +2168,7 @@ TEST_CASE("RenderGraphBuilder: a use the device cannot enable is reported, not s
                           .io = ResourceIOType::READ,
                           .usage = ResourceUsage::ACCEL_STRUCTURE,
                           .kind = ResourceKind::ACCELERATION_STRUCTURE};
-    const ResolvedResourceUse resolved = ResolveResourceUse(use);
+    const ResolvedResourceUse resolved = ResolveResourceUse(use, QueueType::RAY_TRACING);
     const auto noRayTracing = ~static_cast<VkPipelineStageFlags2>(VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR);
     CHECK_THROWS_WITH(
         DeriveBarrierMasks(BarrierPriorState{}, resolved, 0, noRayTracing),
@@ -3811,7 +3808,8 @@ TEST_CASE("RenderGraphBuilder: the barrier batch is assembled from the node's us
     {
         std::unordered_map<ResourceHandle, BarrierPriorState> states;
         states[tlasRead.handle].pendingAcquireFamily = 1;
-        const BarrierBatch batch = DeriveBarrierBatch({ResolveResourceUse(tlasRead)}, states, 0, kAllStages, resolve);
+        const BarrierBatch batch =
+            DeriveBarrierBatch({ResolveResourceUse(tlasRead, QueueType::RAY_TRACING)}, states, 0, kAllStages, resolve);
         REQUIRE(batch.buffers.size() == 1);
         CHECK(batch.images.empty());
         CHECK_FALSE(batch.memory.has_value());
@@ -3822,7 +3820,8 @@ TEST_CASE("RenderGraphBuilder: the barrier batch is assembled from the node's us
     // In family: the memory barrier, no buffer barrier.
     {
         std::unordered_map<ResourceHandle, BarrierPriorState> states;
-        const BarrierBatch batch = DeriveBarrierBatch({ResolveResourceUse(tlasRead)}, states, 0, kAllStages, resolve);
+        const BarrierBatch batch =
+            DeriveBarrierBatch({ResolveResourceUse(tlasRead, QueueType::RAY_TRACING)}, states, 0, kAllStages, resolve);
         REQUIRE(batch.memory.has_value());
         CHECK(batch.buffers.empty());
         CHECK(batch.memory->dstAccessMask == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
@@ -3841,8 +3840,9 @@ TEST_CASE("RenderGraphBuilder: the barrier batch is assembled from the node's us
                                    .io = ResourceIOType::READ,
                                    .usage = ResourceUsage::ACCEL_STRUCTURE,
                                    .kind = ResourceKind::ACCELERATION_STRUCTURE};
-        const BarrierBatch batch = DeriveBarrierBatch({ResolveResourceUse(buildUse), ResolveResourceUse(traceUse)},
-                                                      states, 0, kAllStages, resolve);
+        const BarrierBatch batch =
+            DeriveBarrierBatch({ResolveResourceUse(buildUse), ResolveResourceUse(traceUse, QueueType::RAY_TRACING)},
+                               states, 0, kAllStages, resolve);
         REQUIRE(batch.memory.has_value());
         CHECK(batch.buffers.empty());
         CHECK(batch.memory->dstStageMask ==
@@ -3866,12 +3866,13 @@ TEST_CASE("RenderGraphBuilder: a pending handover routes an acceleration structu
                             .io = ResourceIOType::READ,
                             .usage = ResourceUsage::ACCEL_STRUCTURE,
                             .kind = ResourceKind::ACCELERATION_STRUCTURE};
-    const ResolvedResourceUse use = ResolveResourceUse(trace);
+    const ResolvedResourceUse use = ResolveResourceUse(trace, QueueType::RAY_TRACING);
 
     BarrierPriorState pending;
     pending.pendingAcquireFamily = 1;
     const BarrierMasks acquire = DeriveBarrierMasks(pending, use, 0);
-    const UseBarriers routed = DeriveUseBarriers(use, acquire, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT);
+    const UseBarriers routed =
+        DeriveUseBarriers(use, acquire, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
     CHECK(routed.barriers.images.empty());
     REQUIRE(routed.barriers.buffers.size() == 1);
     CHECK(routed.barriers.buffers[0].srcQueueFamilyIndex == 1);
@@ -3884,7 +3885,8 @@ TEST_CASE("RenderGraphBuilder: a pending handover routes an acceleration structu
     inFamily.lastStages = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
     inFamily.lastAccess = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     const BarrierMasks local = DeriveBarrierMasks(inFamily, use, 0);
-    const UseBarriers same = DeriveUseBarriers(use, local, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT);
+    const UseBarriers same =
+        DeriveUseBarriers(use, local, VK_NULL_HANDLE, kFakeBuffer, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
     CHECK(same.barriers.buffers.empty());
     REQUIRE(same.memory.has_value());
     CHECK(same.memory->srcStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
@@ -3896,8 +3898,9 @@ TEST_CASE("RenderGraphBuilder: a pending handover routes an acceleration structu
                                 .usage = ResourceUsage::SAMPLED,
                                 .kind = ResourceKind::IMAGE};
     const ResolvedResourceUse imageUse = ResolveResourceUse(readImage);
-    const UseBarriers imageBarriers = DeriveUseBarriers(imageUse, DeriveBarrierMasks(BarrierPriorState{}, imageUse, 0),
-                                                        VK_NULL_HANDLE, VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+    const UseBarriers imageBarriers =
+        DeriveUseBarriers(imageUse, DeriveBarrierMasks(BarrierPriorState{}, imageUse, 0), VK_NULL_HANDLE,
+                          VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
     CHECK(imageBarriers.barriers.buffers.empty());
     CHECK(imageBarriers.barriers.images.size() == 1);
     CHECK_FALSE(imageBarriers.memory.has_value());
@@ -3922,7 +3925,7 @@ TEST_CASE("RenderGraphBuilder: a queue handover is recorded for every kind that 
 
     QueueTransferBarriers release;
     AppendReleaseTransfer(release, "TLAS", ResourceKind::ACCELERATION_STRUCTURE, VK_NULL_HANDLE, kFakeBuffer,
-                          VK_IMAGE_ASPECT_COLOR_BIT, prior, 1, 0);
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, prior, 1, 0);
     REQUIRE(release.buffers.size() == 1);
     CHECK(release.images.empty());
     CHECK(release.buffers[0].srcStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
@@ -3940,10 +3943,10 @@ TEST_CASE("RenderGraphBuilder: a queue handover is recorded for every kind that 
                             .kind = ResourceKind::ACCELERATION_STRUCTURE};
     BarrierPriorState pending = prior;
     pending.pendingAcquireFamily = 1;
-    const BarrierMasks masks = DeriveBarrierMasks(pending, ResolveResourceUse(trace), 0);
+    const BarrierMasks masks = DeriveBarrierMasks(pending, ResolveResourceUse(trace, QueueType::RAY_TRACING), 0);
     QueueTransferBarriers acquire;
     AppendAcquireTransfer(acquire, "TLAS", ResourceKind::ACCELERATION_STRUCTURE, VK_NULL_HANDLE, kFakeBuffer,
-                          VK_IMAGE_ASPECT_COLOR_BIT, masks);
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, masks);
     REQUIRE(acquire.buffers.size() == 1);
     CHECK(acquire.buffers[0].dstStageMask == VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR);
     CHECK(acquire.buffers[0].dstAccessMask == VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
@@ -3958,7 +3961,7 @@ TEST_CASE("RenderGraphBuilder: a queue handover is recorded for every kind that 
     imagePrior.lastLayout = VK_IMAGE_LAYOUT_GENERAL;
     QueueTransferBarriers imageRelease;
     AppendReleaseTransfer(imageRelease, "Target", ResourceKind::IMAGE, VK_NULL_HANDLE, VK_NULL_HANDLE,
-                          VK_IMAGE_ASPECT_COLOR_BIT, imagePrior, 1, 0);
+                          VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, imagePrior, 1, 0);
     REQUIRE(imageRelease.images.size() == 1);
     CHECK(imageRelease.buffers.empty());
     CHECK(imageRelease.images[0].oldLayout == VK_IMAGE_LAYOUT_GENERAL);
@@ -3966,11 +3969,11 @@ TEST_CASE("RenderGraphBuilder: a queue handover is recorded for every kind that 
 
     // A kind with no barrier is reported rather than skipped, and so is an acquire with nothing to address.
     CHECK_THROWS_WITH(AppendReleaseTransfer(release, "NotTransferable", ResourceKind::SAMPLER, VK_NULL_HANDLE,
-                                            VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, prior, 1, 0),
+                                            VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, prior, 1, 0),
                       Catch::Matchers::ContainsSubstring("no barrier to express it"));
     QueueTransferBarriers noBuffer;
     CHECK_THROWS_WITH(AppendAcquireTransfer(noBuffer, "TLAS", ResourceKind::ACCELERATION_STRUCTURE, VK_NULL_HANDLE,
-                                            VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, masks),
+                                            VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, masks),
                       Catch::Matchers::ContainsSubstring("backing buffer"));
 }
 
@@ -4176,8 +4179,8 @@ TEST_CASE_METHOD(GraphicsTestEnv, "RenderGraphBuilder: ray tracing matches raste
         .execute = [](RenderGraphNodeContext&) {}};
 
     // B1b-5b-5: both halves of the parity test use the heap path. The raster pass reads the per-object
-    // world matrix at offset 0; the RT pass pushes the inverse camera matrices and addresses the TLAS and
-    // output through heap indices.
+    // world matrix at offset 0; the RT pass pushes the inverse camera matrices and the TLAS root-data
+    // address, and addresses its output image through a heap index.
     ConvertCameraNode(rasterPass, "RTParityCamera", "RTParityPerObjData", "forward.vert.heap");
     ConvertRayTracingNode(rayTracingPass, "RTParityCamera", "RTParityTLAS", "RTParityRayOutput");
 
@@ -4252,12 +4255,9 @@ TEST_CASE_METHOD(GraphicsTestEnv,
     // rewrite it, because the gated execution may still be tracing from those bytes. The test corrupts
     // the buffer after the first Build; a second Build with the same handles must leave the corruption in
     // place. A write would replace it with the group handles.
-    const VkDeviceSize asDescriptorSize =
-        GetRendererDevice()->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
-    if (!GetRendererDevice()->IsDescriptorHeapEnabled() || asDescriptorSize != 8)
+    if (!GetRendererDevice()->IsDescriptorHeapEnabled())
     {
-        SKIP("requires the descriptor heap and an 8-byte AS descriptor; this device reports " +
-             std::to_string(asDescriptorSize) + " bytes");
+        SKIP("descriptor heap not enabled on this device; the RT heap path needs it");
     }
 
     GetMeshResourceManager()->PrepareSimpleMeshes();

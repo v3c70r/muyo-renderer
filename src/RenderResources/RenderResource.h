@@ -345,9 +345,10 @@ public:
     {
         return RenderGraph::ResourceKind::ACCELERATION_STRUCTURE;
     }
-    /// A heap acceleration-structure descriptor requires the structure's device address to be a multiple
-    /// of 256 (`VUID-VkResourceDescriptorInfoEXT-type-11454`), and the AS create-info offset must itself be
-    /// a multiple of 256 (`VUID-VkAccelerationStructureCreateInfoKHR-offset-03734`). The device's
+    /// Both the Muyo M5 root-data TLAS path and a direct heap acceleration-structure descriptor require
+    /// the structure's device address to be a multiple of 256 (`VUID-VkResourceDescriptorInfoEXT-type-11454`
+    /// for the latter), and the AS create-info offset must also be a multiple of 256
+    /// (`VUID-VkAccelerationStructureCreateInfoKHR-offset-03734`). The device's
     /// `minAccelerationStructureScratchOffsetAlignment` can be smaller (llvmpipe reports 8), so the BVH
     /// allocation in `VkMemoryAllocator` requests 256-byte alignment and the structure sits at offset 0.
     AccelerationStructure(VkDeviceSize size, VkAccelerationStructureTypeKHR type) : m_accelerationStructureBuffer(size)
@@ -368,7 +369,7 @@ public:
 
     virtual VkObjectType GetVkObjectType() const override { return VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR; }
 
-    /// @return The device address used to write this acceleration structure into a descriptor heap.
+    /// @return The device address used for instance references and root-data TLAS binding.
     VkDeviceAddress GetDeviceAddress() const override
     {
         VkAccelerationStructureDeviceAddressInfoKHR info{
@@ -392,6 +393,12 @@ public:
     /// buffer's - so a queue-family ownership handover is expressed as a buffer barrier on it, which is the
     /// mechanism the specification recommends for a cross-queue transfer of a structure (#153).
     VkBuffer GetBackingBuffer() const override { return m_accelerationStructureBuffer.buffer(); }
+
+    /// @return The usage flags the backing buffer was created with.
+    ///
+    /// The graph validates these against `kAccelerationStructureBackingBufferUsage` at import and before
+    /// every use (Muyo M6); the allocator creates this buffer with the storage and device-address bits.
+    VkBufferUsageFlags GetBackingBufferUsage() const override { return m_accelerationStructureBuffer.GetBufferUsage(); }
 
     VkDeviceAddress GetAccelerationStructureAddress() const
     {

@@ -77,6 +77,12 @@ GPU; `[test device]` records what it ran on. Two `VUID-vkWaitForFences-pFences-p
 are expected — the fork case deliberately passes a bad pointer to observe the abort — and heap-path
 cases skip on a device without `VK_EXT_descriptor_heap`.
 
+The RT configuration is built with `-DFEATURE_RAY_TRACING=ON`. Since Muyo M4 the optional ray-query,
+acceleration-structure and ray-tracing-pipeline tiers are runtime decisions; the app and the suite
+request them at `CreateDevice`, and the RT heap graph cases and B0 probe pass the TLAS as a root-data
+device address (Muyo M5), so they run on implementations whose acceleration-structure descriptor is
+16 bytes.
+
 ## Capture
 
 See [`docs/Capture.md`](docs/Capture.md) for the RenderDoc capture recipe on a Wayland session and the
