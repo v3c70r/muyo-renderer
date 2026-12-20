@@ -1,15 +1,15 @@
 // B0 descriptor-heap probe.
 //
 // The probe is the go/no-go for docs/DescriptorHeap-Bindless-Design.md: it creates one resource heap and
-// one sampler heap, writes an image, a texel buffer, a structured buffer, a sampler and a real TLAS
-// descriptor with the implementation's queried sizes, binds the heaps, records vkCmdPushDataEXT, and reads
-// values through function-local .Handle() calls in null-layout heap pipelines. It creates no
+// one sampler heap, writes an image, a texel buffer, a structured buffer, a sampler and a real TLAS with
+// the implementation's queried sizes, binds the heaps, records vkCmdPushDataEXT, and reads values
+// through function-local .Handle() calls in null-layout heap pipelines. It creates no
 // VkDescriptorSetLayout, VkDescriptorSet, descriptor pool or VkPipelineLayout.
 //
-// The AS representation is provisional by design: Slang's heap lowering loads an 8-byte value for a
-// RaytracingAccelerationStructure, while RADV reports a 16-byte acceleration-structure descriptor. The
-// test records both and only requires the direct trace where the sizes agree (llvmpipe); on a mismatch it
-// records the single-slot attempt and leaves the mapping/reject decision to B1a.
+// The TLAS is the M5 (#399) root-data representation: its 64-bit device address is passed in push data
+// and converted with OpConvertUToAccelerationStructureKHR. This probe does not acquire an acceleration-
+// structure heap descriptor, so it exercises the 16-byte-AS RADV rows rather than only implementations
+// whose AS descriptor is 8 bytes.
 
 #include <vulkan/vulkan.h>
 
@@ -653,8 +653,9 @@ namespace
 {
 struct PushRayTracing
 {
-    uint32_t asIndex = 0;
     uint32_t outputIndex = 0;
+    uint32_t pad = 0;
+    VkDeviceAddress tlasAddress = 0;
 };
 
 VkAccelerationStructureKHR CreateAccelerationStructure(VkRenderDevice *device, VkDeviceSize size,
@@ -673,7 +674,7 @@ VkAccelerationStructureKHR CreateAccelerationStructure(VkRenderDevice *device, V
 }  // namespace
 
 TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
-                 "DescriptorHeap: ray tracing pipeline is null-layout and the AS representation is recorded",
+                 "DescriptorHeap: a null-layout RT pipeline traces a root-data TLAS through push data",
                  "[DescriptorHeap]")
 {
     Muyo::VkRenderDevice *device = Muyo::GetRendererDevice();
@@ -681,12 +682,6 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
     {
         SKIP("descriptor heap not enabled on this device; B0 records the row as a gap, not a pass");
     }
-
-    const VkDeviceSize asDescriptorSize = device->GetDescriptorSize(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR);
-    INFO("AS descriptor size: " << asDescriptorSize);
-    INFO(
-        "Slang heap lowering represents RaytracingAccelerationStructure as an 8-byte value; a different "
-        "descriptor size means per-slot direct indexing cannot match without a mapping");
 
     Muyo::DescriptorHeapService heap;
     heap.Initialize(device);
@@ -807,15 +802,6 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
     const VkDeviceAddress tlasScratchAddress =
         AlignUp(tlasScratch.address, asProperties.minAccelerationStructureScratchOffsetAlignment);
 
-    // A real TLAS descriptor: the address comes from vkGetAccelerationStructureDeviceAddressKHR and the
-    // range size is 0 (the KHR form the spec allows for an acceleration structure).
-    VkDeviceAddressRangeEXT asRange{tlasAddress, 0};
-    VkResourceDescriptorInfoEXT asDescriptor{};
-    asDescriptor.sType = VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT;
-    asDescriptor.type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-    asDescriptor.data.pAddressRange = &asRange;
-    const uint32_t asIndex = heap.AcquireResource(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, asDescriptor).index;
-
     VkShaderModule raygenModule = LoadHeapShader(device->GetDevice(), "heapProbe.rgen.heap.spv");
     VkShaderModule missModule = LoadHeapShader(device->GetDevice(), "heapProbe.rmiss.heap.spv");
     VkShaderModule closestHitModule = LoadHeapShader(device->GetDevice(), "heapProbe.rchit.heap.spv");
@@ -915,25 +901,13 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
     heap.Upload(commandBuffer);
     vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, pipeline);
 
-    // Trace only when the shader representation (8-byte value, from the SPIR-V lowering) matches the
-    // implementation's descriptor size. A mismatch is the design's anticipated AS case: B1a routes it to
-    // the mapping path or rejects it with a named diagnostic, rather than packing 8 bytes over a 16-byte
-    // descriptor.
-    if (asDescriptorSize == 8)
-    {
-        PushRayTracing push{};
-        push.asIndex = asIndex;
-        push.outputIndex = outputIndex;
-        WritePushData(commandBuffer, &push, sizeof(push));
-        VkExt::vkCmdTraceRaysKHR(commandBuffer, &raygenRegion, &missRegion, &hitRegion, &callableRegion, 1, 1, 1);
-    }
-    else
-    {
-        WARN("AS descriptor size is " << asDescriptorSize
-                                      << " but Slang's heap representation is 8 bytes; direct per-slot indexing "
-                                         "is not proven, so B1a must use the mapping path or reject AS. The "
-                                         "null-layout RT pipeline creation itself is still exercised.");
-    }
+    // The TLAS travels through root data (M5): no acceleration-structure heap descriptor is acquired, so
+    // this traces identically on implementations whose AS descriptor is 8 or 16 bytes.
+    PushRayTracing push{};
+    push.outputIndex = outputIndex;
+    push.tlasAddress = tlasAddress;
+    WritePushData(commandBuffer, &push, sizeof(push));
+    VkExt::vkCmdTraceRaysKHR(commandBuffer, &raygenRegion, &missRegion, &hitRegion, &callableRegion, 1, 1, 1);
 
     VkBufferMemoryBarrier2 outputBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
     outputBarrier.srcStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
@@ -955,7 +929,7 @@ TEST_CASE_METHOD(Muyo::GraphicsTestEnv,
     device->SubmitCommandBuffersAndWait(commandBuffers);
     device->FreeStaticPrimaryCommandbuffer(commandBuffer);
 
-    if (asDescriptorSize == 8) REQUIRE(*static_cast<uint32_t *>(output.mapped) == 42U);
+    REQUIRE(*static_cast<uint32_t *>(output.mapped) == 42U);
 
     sbt.Destroy(device->GetDevice());
     vkDestroyPipeline(device->GetDevice(), pipeline, nullptr);

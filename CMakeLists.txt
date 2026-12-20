@@ -242,6 +242,13 @@ target_link_libraries(muyo_renderer
         ${GLM_INCLUDE_DIRS}
     )
 muyo_renderer_enable_deprecation_errors(muyo_renderer)
+# Muyo M4 (#398) retired the compile-time RT gate from the libraries: `FEATURE_RAY_TRACING` now only
+# tells Muyo's rg_tests to request the RT pipeline. The renderer keeps the build option for its own RT
+# configuration; its buffers add the acceleration-structure build-input/BDA usage and upload barrier only
+# in that build, so the definition has to reach the renderer library as well as the app and the suite.
+if (FEATURE_RAY_TRACING)
+    target_compile_definitions(muyo_renderer PRIVATE FEATURE_RAY_TRACING)
+endif()
 # Every translation unit that includes imgui.h must share imgui's IMGUI_USER_CONFIG (#8): the config
 # changes inline definitions (ImTextureRef, ImFontAtlas::SetTexID), so a consumer compiled without it
 # disagrees with imgui about ImTextureID_Invalid and the Debug assert fires at startup. PUBLIC because
@@ -383,6 +390,10 @@ if (MUYO_RENDERER_TOP_LEVEL)
     target_link_libraries(helloVulkan PRIVATE muyo_renderer)
     muyo_renderer_enable_deprecation_errors(helloVulkan)
     add_dependencies(helloVulkan Shaders)
+    # The RT build definition for the app's CreateDevice requests (see the renderer-library definition).
+    if (FEATURE_RAY_TRACING)
+        target_compile_definitions(helloVulkan PRIVATE FEATURE_RAY_TRACING)
+    endif()
 
     # The app and the tests load `assets/` relative to the working directory, so the tree is copied
     # beside the executable. It is this repository's own `assets/` now (#318).
@@ -439,6 +450,9 @@ if (MUYO_RENDERER_TOP_LEVEL)
     # Keep ImTextureID_Invalid consistent with the imgui target (see src/ImGuiUserConfig.h).
     target_compile_definitions(tests PRIVATE IMGUI_USER_CONFIG="ImGuiUserConfig.h")
     muyo_renderer_enable_deprecation_errors(tests)
+    if (FEATURE_RAY_TRACING)
+        target_compile_definitions(tests PRIVATE FEATURE_RAY_TRACING)
+    endif()
 
     # The suite reads the compiled shaders and `assets/` relative to the working directory, and ctest
     # runs it from the build directory. `RenderGraphBuilderTest` fails without

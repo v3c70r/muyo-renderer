@@ -341,30 +341,12 @@ int main(int argc, char **argv)
     // Create swapchain
     VkSurfaceKHR surface = Window::GetVulkanSurface(device.GetInstance());
 
-    // Create device
-    // Included in features12
-    // VkPhysicalDeviceBufferDeviceAddressFeatures bufferDeviceAddressFeatrues = {};
-    // bufferDeviceAddressFeatrues.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
-    // bufferDeviceAddressFeatrues.bufferDeviceAddress = VK_TRUE;
-
-    VkPhysicalDeviceRayTracingPipelineFeaturesKHR rayTracingFeature = {};
-    rayTracingFeature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR;
-    rayTracingFeature.rayTracingPipeline = VK_TRUE;
-    VkPhysicalDeviceAccelerationStructureFeaturesKHR accStructFeature = {};
-    accStructFeature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
-    accStructFeature.accelerationStructure = VK_TRUE;
-
-    std::vector<void *> features;
-    // features.push_back(&bufferDeviceAddressFeatrues);
-    if (device.IsRayTracingSupported())
-    {
-        features.push_back(&rayTracingFeature);
-        features.push_back(&accStructFeature);
-    }
-
+    // Muyo M4 (#398): ray query, the RT pipeline and acceleration structures are runtime tiers. Requesting
+    // the RT extensions above enables their primary features; the old pre-CreateDevice
+    // IsRayTracingSupported() predicate is now a runtime question that is false until CreateDevice runs.
     device.CreateDevice(GetRequiredDeviceExtensions(),  // Extensions
                         std::vector<const char *>(),    // Layers
-                        &surface, features);
+                        &surface, std::vector<void *>());
 
     memoryAllocator.Initalize(&device);
 

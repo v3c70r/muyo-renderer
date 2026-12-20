@@ -1,12 +1,13 @@
-// B0 probe: one trace through a null-layout, heap-flagged ray tracing pipeline. The TLAS is read through a
-// heap handle, and the result is written through a heap storage buffer.
+// B0 probe: one trace through a null-layout, heap-flagged ray tracing pipeline. The TLAS device address
+// arrives in push data (Muyo M5 root-data BDA), and the result is written through a heap storage buffer.
 
 #include "heapProbePayload.h"
 
 struct Push
 {
-    uint asIndex;
     uint outputIndex;
+    uint pad;
+    uint64_t tlasAddress;
 };
 
 [[vk::push_constant]]
@@ -15,7 +16,7 @@ ConstantBuffer<Push> push;
 [shader("raygeneration")]
 void main()
 {
-    RaytracingAccelerationStructure tlas = RaytracingAccelerationStructure.Handle(uint2(push.asIndex, 0));
+    RaytracingAccelerationStructure tlas = (RaytracingAccelerationStructure)push.tlasAddress;
     RayDesc ray;
     ray.Origin = float3(0.0, 0.0, -2.0);
     ray.Direction = float3(0.0, 0.0, 1.0);

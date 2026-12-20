@@ -1,8 +1,11 @@
 // B1b-5b-5: ray generation on the descriptor-heap path for the ray-tracing / rasterization parity test.
-// The per-view inverse matrices arrive inline in the node's push data (root data); the TLAS and output
-// image arrive as heap indices. The inverse matrices are pushed rather than read through a PerViewData
-// heap handle for the #233 offset-drop reason used by forward.vert.heap: mViewInv/mProjInv live at bytes
-// 128/192, and the push block reproduces their RowMajor/stride-16 layout at offsets 0/64.
+// The per-view inverse matrices and the TLAS device address arrive inline in the node's push data (root
+// data); the output image arrives as a heap index. Muyo M5 (#399) binds acceleration structures through
+// root-data BDA: the shader converts the 64-bit address with OpConvertUToAccelerationStructureKHR instead
+// of loading a heap AS descriptor, which works on implementations whose AS descriptor is not 8 bytes.
+// The inverse matrices are pushed rather than read through a PerViewData heap handle for the #233
+// offset-drop reason used by forward.vert.heap: mViewInv/mProjInv live at bytes 128/192, and the push
+// block reproduces their RowMajor/stride-16 layout at offsets 0/64.
 
 #include "shared/RenderGraph/Camera.h"
 
@@ -10,7 +13,7 @@ struct Push
 {
     float4x4 mViewInv;
     float4x4 mProjInv;
-    uint2    tlas;
+    uint64_t tlasAddress;
     uint2    output;
 };
 
@@ -47,7 +50,7 @@ void main()
     payload.colorAndDistance = float4(0.0, 0.0, 0.0, -1.0);
     payload.scatterDirection = float4(0.0);
 
-    RaytracingAccelerationStructure tlas = RaytracingAccelerationStructure.Handle(push.tlas);
+    RaytracingAccelerationStructure tlas = (RaytracingAccelerationStructure)push.tlasAddress;
     TraceRay(tlas, RAY_FLAG_NONE, 0xFF, 0, 0, 0, ray, payload);
 
     RWTexture2D<float4> output = RWTexture2D<float4>.Handle(push.output);

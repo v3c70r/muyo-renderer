@@ -271,7 +271,7 @@ DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.
 
 | Area | Current state | Required for the stated delivery |
 | --- | --- | --- |
-| Mesh-shader consumption | `helloVulkan` renders glTF geometry; `.muyomesh` is validated offline only | Feed packages into the mesh/visibility path; Muyo M1/M13 and tracker #34 |
+| Mesh-shader consumption | `helloVulkan` renders glTF geometry; `.muyomesh` is validated offline only. Muyo M1 landed mesh-shader graph pipelines in `5c32a7f`; the renderer does not use them yet | Feed packages into the mesh/visibility path; Muyo M1 is available, M13 and tracker #34 remain |
 | Alpha-mask testing | No imported material is `MASK`; `GLTFImporter` rejects `MASK`; no discard shader | Resolve the Trees `LeafSpring` BLEND-vs-MASK question (§3.1) and add alpha-test/shader support (#29) |
 | Transparency | `BLEND` submeshes are skipped by the G-buffer; no transparent pass | Transparent draw path + ordering/blending, or a derived material policy (#29) |
 | KTX2/BCn | Not implemented; uncompressed RGBA8 with mips and `--max-texture-size` is the bring-up path | libktx v4.4.2/`toktx`, BCn transport, format-aware upload/sampling (#2/#30) |
@@ -282,37 +282,50 @@ DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.
 | Scene lights | GlTF lights import with authored intensity; base is all zero; Candles not extracted | Lighting variant/Candles import and the final light model |
 
 The follow-up order matters: the alpha-mode question and the KTX2/mip/VRAM target are prerequisite
-decisions for calling the Sponza delivery complete, while the geometry package path is blocked on the
-Muyo mesh pipeline. The offline package and fingerprints above are usable for both.
+decisions for calling the Sponza delivery complete, while the geometry package path is now unblocked on
+the Muyo side (M1 landed) but still needs the renderer's mesh/visibility wiring (#34). The offline package
+and fingerprints above are usable for both.
 
-## 6. Verification (2026-12-18, RDNA2 host)
+## 6. Verification (RDNA2 host; asset slice 2026-12-18, Muyo sync 2026-12-20)
 
-- **Build:** Debug and Release configure/build with the Vulkan SDK 1.4.363.0 toolchain; the new
-  `muyo_assetc` target and the asset/mip tests build without new warnings in the changed sources.
+- **Build:** Debug and Release configure/build against Vulkan SDK 1.4.363.0 in both the default and
+  `-DFEATURE_RAY_TRACING=ON` configurations; no new warnings in changed sources. Muyo is pinned at
+  `5c32a7f` since 2026-12-20.
 - **Offline packages:** all four core packages pass `muyo_assetc --inspect` (header, content hash,
   section layout, codecs and structural validation). The compile itself rejects a triangle partition
   that does not account for every source triangle exactly once. A second compile of base Sponza with
   the current tool produced a byte-identical 96,999,184-byte package (same SHA-256
   `2f9a6a14…69b6`); reported package hashes are in `scripts/fingerprints/intel_sponza_core.json`.
-- **Full GPU suite:** `./tests` on RADV REMBRANDT (Radeon 680M, Vulkan 1.4.363, Mesa 26.3.1,
-  `VK_EXT_descriptor_heap` enabled, dedicated compute family): **141 test cases, 140 passed, 1 skipped**
-  (`DescriptorHeapService: AS direct decision` skips because this build has ray tracing disabled);
-  **39,852 assertions passed**. The debug callback intentionally triggers the one expected
-  `VUID-vkWaitForFences-pFences-parameter` validation error; no other validation error was reported.
-  This includes the new `[AssetCompiler]`, `[TextureMips]` and mixed-transparency `[Scene]` cases.
+- **Full GPU suite after the Muyo `5c32a7f` sync:** `./tests` on RADV REMBRANDT (Radeon 680M, Vulkan
+  1.4.363, Mesa 26.3.1, `VK_EXT_descriptor_heap` enabled, dedicated compute family):
+  - Debug default: **141 cases / 141 passed, 39,849 assertions**; Release default: **141 / 141,
+    39,849 assertions**;
+  - Debug with `-DFEATURE_RAY_TRACING=ON`: **147 cases / 147 passed, 39,959 assertions**; Release RT:
+    **147 / 147, 39,959 assertions**.
+  - No case skips on this device. The five RT heap graph cases and the B0 probe now execute through
+    root-data TLAS addresses instead of skipping on the 16-byte AS descriptor. The `[RayTracing]` subset
+    is 5 cases / 109 assertions; the B0 probe is 1 case / 1 assertion. `testPrimary.rgen.heap.spv` and
+    `heapProbe.rgen.heap.spv` carry `OpConvertUToAccelerationStructureKHR` and no acceleration-structure
+    heap-descriptor path.
+  - The debug callback intentionally triggers the one expected `VUID-vkWaitForFences-pFences-parameter`
+    validation error; no other validation error was reported. This includes the `[AssetCompiler]`,
+    `[TextureMips]`, `[Scene]`, `[RayTracing]` and `[DescriptorHeap]` cases.
+  - **Before the sync (Muyo `d636ee7`, asset-slice commit `3f27ba4`):** default 141 cases (140 passed,
+    1 skipped) / 39,852 assertions; RT 147 cases (142 passed, 5 skipped) / 39,863 assertions. Muyo
+    M4–M6 and the renderer migration remove those skips; the figures are retained for comparison.
+- **RT build sanity:** `helloVulkan` built with `-DFEATURE_RAY_TRACING=ON` ran for 20 s on the 680M with
+  `accelerationStructure=enabled rayTracingPipeline=enabled`; `assets/mazda_mx-5_spot` imported
+  (71 textures at the 512 cap), with no validation error. This verifies the runtime-tier request path,
+  not a visual RT render.
 - **Visual import:** core scene rendered on the 680M at 1920×1080, 1024 texture cap, preview sun 20,
-  `PhysCamera001` view; the captured frame is `.cache/screenshots/sponza-core-import.png`. The base-only
-  and core runs both completed without Vulkan errors for the duration of the capture. This is import
-  and texture/geometry binding evidence; the scene is not yet visually complete (leaves and lighting).
-- **RDNA4 row (2026-12-18 evening, `qgu-big-brain` GPU0, system Mesa 26.3.2, SDK/loader/VVL 1.4.363):**
-  the same working-tree snapshot was rebuilt from source on RDNA4 in Debug and Release, default and RT,
-  and passed: **141 cases (140 passed, 1 skipped)/39,851 assertions** default and **147 cases (142 passed,
-  5 skipped)/39,863 assertions** RT (Debug and Release counts identical). The 5 RT skips are the
-  AS=16-vs-8 heap gate; the single skipped default case is the RT-only AS decision. Default assertions are
-  one fewer than RDNA2 (39,851 vs 39,852) because RDNA4 exposes cooperative matrix, so the "cooperative
-  matrix absent" conditional is not taken. `muyo_assetc --inspect` validated the same four core packages on
-  RDNA4 (SHA-256 matching the fingerprint) and the compiler built `assets/triangle`. The GUI/visual import
-  was not run on RDNA4 (no X11/Wayland display in the SSH session); the frame and timing figures above remain
-  RDNA2-only. Details are recorded on Muyo [#408](https://github.com/v3c70r/Muyo/issues/408).
-- **Not measured:** RDNA3 row, frame timing, VRAM high-water marks, KTX2 memory, and the meshlet GPU path do
-  not exist yet; no performance numbers are claimed for them.
+  `PhysCamera001` view; the captured frame is `.cache/screenshots/sponza-core-import.png`. This frame was
+  captured on the 2026-12-18 asset slice (Muyo `d636ee7`); the Muyo sync did not alter the asset import
+  path or re-capture it. This is import and texture/geometry binding evidence; the scene is not yet
+  visually complete (leaves and lighting).
+- **Prior RDNA4 row (2026-12-18, pre-sync snapshot):** the tree at `3f27ba4` (Muyo `d636ee7`) was rebuilt
+  and tested on `qgu-big-brain` GPU0 (Mesa 26.3.2, SDK/loader/VVL 1.4.363) in Debug and Release, default
+  and RT, and passed the pre-sync rows (141 cases / 140 passed / 1 skipped; 147 / 142 passed / 5 skipped).
+  That row predates M4–M6; RDNA4 was not re-run for this sync. Details remain on Muyo
+  [#408](https://github.com/v3c70r/Muyo/issues/408).
+- **Not measured:** RDNA3 row, post-sync RDNA4 row, frame timing, VRAM high-water marks, KTX2 memory
+  and the meshlet GPU path; no performance numbers are claimed for them.
