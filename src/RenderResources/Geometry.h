@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <glm/glm.hpp>
 #include <memory>
 #include <unordered_map>
@@ -39,9 +40,32 @@ public:
 
     void SetMaterialIndex(uint32_t index) { m_nMaterialIndex = index; }
 
+    /// Record where this primitive came from so a renderer consumer can join a compiled `.muyomesh`
+    /// package (whose MeshRecord carries the same source ids) back to its scene node.
+    /// @param fileIndex Index of the glTF file in the order passed to `SceneManager::LoadScenesFromFiles`.
+    /// @param meshIndex Index in that file's glTF `meshes` array.
+    /// @param primitiveIndex Index of the primitive inside that glTF mesh.
+    /// @param sourceHash FNV-1a 64 of the source file and its loaded buffers, matching
+    ///        `MeshPackageHeader::sourceHash`; a package compiled from another file is rejected at join.
+    void SetSource(uint32_t fileIndex, uint32_t meshIndex, uint32_t primitiveIndex, uint64_t sourceHash = 0)
+    {
+        m_nSourceFileIndex = fileIndex;
+        m_nSourceMeshIndex = meshIndex;
+        m_nSourcePrimitiveIndex = primitiveIndex;
+        m_nSourceHash = sourceHash;
+    }
+    uint32_t GetSourceFileIndex() const { return m_nSourceFileIndex; }
+    uint32_t GetSourceMeshIndex() const { return m_nSourceMeshIndex; }
+    uint32_t GetSourcePrimitiveIndex() const { return m_nSourcePrimitiveIndex; }
+    uint64_t GetSourceHash() const { return m_nSourceHash; }
+
 private:
     uint32_t m_nMeshIndex = 0;  // Index in MeshResourceManager
     uint32_t m_nMaterialIndex = std::numeric_limits<uint32_t>::max();
+    uint32_t m_nSourceFileIndex = std::numeric_limits<uint32_t>::max();
+    uint32_t m_nSourceMeshIndex = std::numeric_limits<uint32_t>::max();
+    uint32_t m_nSourcePrimitiveIndex = std::numeric_limits<uint32_t>::max();
+    uint64_t m_nSourceHash = 0;
     Mesh* m_pMesh = nullptr;
 };
 

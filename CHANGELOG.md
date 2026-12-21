@@ -10,6 +10,28 @@ when such a change lands, and the renderer's own changes.
 
 ### Added
 
+- **`helloVulkan` meshlet visibility debug path** (#34, phase-1 app integration).
+  `helloVulkan --meshlet-package FILE` (one package per scene file, in order) now renders the scene
+  through `MeshletCull -> MeshletVisibility -> MeshletResolve -> UI -> Final` instead of
+  GBUFFER/LIGHTING; without the option the legacy path is unchanged. `MeshletSceneLoader` joins imported
+  glTF nodes to packages by the `(file, glTF mesh, primitive)` source ids now recorded on `Submesh`,
+  using `GatherDrawLists()` world matrices and skipping transparent submeshes until the alpha pass
+  exists. The importer records the compiler's FNV-1a source hash on every submesh and the loader rejects
+  a package compiled from a different file, so order-only CLI pairing cannot silently bind the wrong
+  scene; all join validation runs before the scene is mutated, and the transparent-omission count
+  includes transparent-only nodes. `helloVulkan` now builds its camera with explicit
+  `glm::perspectiveRH_ZO` (standard Vulkan `[0,1]`) rather than macro/link-order-dependent
+  `glm::perspective`. `MeshletVisibilityPass` accepts an optional per-execution `cameraProvider`;
+  `MakeReversedZProjection`/`CameraPositionFromView`/`BuildMeshletCamera` convert the app camera's
+  standard projection and view to the reversed-Z inputs the pass consumes. `MeshletResolvePass` fetches the two
+  R32_UINT targets and D32 depth through the descriptor heap and writes a deterministic
+  meshlet/instance/triangle palette shaded by reversed-Z depth to the composite (visibility targets are
+  now `SAMPLED`); this is a visibility debug view, not material lighting. `SceneImportOptions::loadTextures`
+  lets the meshlet path skip glTF material texture decode/upload (the debug resolve does not sample
+  them); the default remains true for the GBUFFER path. Tests add the camera helpers, a moving-camera
+  provider driving culling and resolve across executions, and the importer-to-package join through
+  `MeshletSceneLoader` (distinct node transforms, exact source ids/hashes, multi-primitive nodes,
+  duplicate/null/out-of-range/mismatch rejections and transparent-only omission).
 - **GPU-driven geometry slice 1: meshlet GPU data, GPU culling and mesh-shader visibility** (#34, Muyo M1).
   The renderer now consumes `.muyomesh` packages in a first headless GPU meshlet path. The runtime package
   loader is split into `muyo_meshpackage` (the offline glTF compiler stays top-level in `muyo_assets`), and

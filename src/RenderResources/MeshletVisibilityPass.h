@@ -8,11 +8,13 @@
 /// uses reversed-Z: the caller supplies a `[0,1]` projection that maps near to 1 and far to 0, and the
 /// node clears depth to 0 with `CompareOp::GREATER`.
 ///
-/// App/scene wiring (node transforms, package lookup, debug resolve) is a follow-up stack; this header
-/// exists so tests and that follow-up share one declaration rather than duplicating graph setup.
+/// `helloVulkan` uses this pass through `RenderPipeline` with a per-execution `cameraProvider` and
+/// follows it with `MeshletResolvePass`; `MeshletSceneLoader` joins imported glTF nodes to packages.
+/// Headless tests declare the pass directly with a static camera.
 
 #include <vulkan/vulkan.h>
 
+#include <functional>
 #include <glm/glm.hpp>
 
 #include "MeshletScene.h"
@@ -40,6 +42,18 @@ inline constexpr const char* kVisibilityDepth = "MeshletVisibilityDepth";
 // Node names, for dependency queries and trace readability.
 inline constexpr const char* kCullNode = "MeshletCull";
 inline constexpr const char* kMeshNode = "MeshletVisibility";
+
+/// Convert a standard Vulkan [0,1] projection (near maps to 0, far to 1) to the reversed-Z projection
+/// this pass uses (near maps to 1, far to 0). `Camera::GetProjMat()` in the app is the standard form.
+glm::mat4 MakeReversedZProjection(const glm::mat4& projection);
+
+/// @return The world-space camera position encoded by a view matrix (translation of its inverse).
+glm::vec3 CameraPositionFromView(const glm::mat4& view);
+
+/// Compose the reversed-Z meshlet view-projection and world-space eye from a camera's view matrix and its
+/// standard Vulkan `[0,1]` projection. `helloVulkan`'s per-execution provider calls this each execution.
+void BuildMeshletCamera(const glm::mat4& view, const glm::mat4& standardProjection, glm::mat4& viewProj,
+                        glm::vec3& cameraPosition);
 }  // namespace MeshletVisibility
 
 struct MeshletVisibilityPassCreateInfo
@@ -50,6 +64,9 @@ struct MeshletVisibilityPassCreateInfo
     /// Reversed-Z [0,1] view-projection; near maps to 1 and far to 0.
     glm::mat4 viewProj{1.0F};
     glm::vec3 cameraPosition{0.0F};
+    /// Optional per-execution source of the camera used by the cull and mesh nodes. When set it overrides
+    /// `viewProj`/`cameraPosition` on every Execute, which is how the app follows a moving camera.
+    std::function<void(glm::mat4& viewProj, glm::vec3& cameraPosition)> cameraProvider;
 };
 
 /// Declare the meshlet cull and mesh-shader visibility nodes on `builder`.

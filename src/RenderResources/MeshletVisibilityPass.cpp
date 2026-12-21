@@ -15,6 +15,31 @@
 
 namespace Muyo
 {
+glm::mat4 MeshletVisibility::MakeReversedZProjection(const glm::mat4& projection)
+{
+    // clip.z_rev = clip.w - clip.z_std; only the z row changes, so x/y/w and the off-diagonal terms stay
+    // untouched. This turns a standard Vulkan [0,1] projection (near 0, far 1) into reversed-Z.
+    glm::mat4 reversed = projection;
+    for (int column = 0; column < 4; ++column)
+    {
+        reversed[column][2] = projection[column][3] - projection[column][2];
+    }
+    return reversed;
+}
+
+glm::vec3 MeshletVisibility::CameraPositionFromView(const glm::mat4& view)
+{
+    // The view matrix maps world -> view; its inverse's translation column is the world-space eye.
+    return glm::vec3(glm::inverse(view)[3]);
+}
+
+void MeshletVisibility::BuildMeshletCamera(const glm::mat4& view, const glm::mat4& standardProjection,
+                                           glm::mat4& viewProj, glm::vec3& cameraPosition)
+{
+    viewProj = MakeReversedZProjection(standardProjection) * view;
+    cameraPosition = CameraPositionFromView(view);
+}
+
 namespace
 {
 /// Extract world-space inward-facing frustum planes from a reversed-Z [0,1] view-projection.
@@ -141,24 +166,36 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
                                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                            .memoryProperties = GraphMemoryUsage::GpuOnly});
 
-    builder.AddResource(
-        MeshletVisibility::kVisibilityMeshlet,
-        ImageResourceDesc{.format = VK_FORMAT_R32_UINT,
-                          .extent = createInfo.extent,
-                          .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT});
-    builder.AddResource(
-        MeshletVisibility::kVisibilityTriangle,
-        ImageResourceDesc{.format = VK_FORMAT_R32_UINT,
-                          .extent = createInfo.extent,
-                          .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT});
-    builder.AddResource(
-        MeshletVisibility::kVisibilityDepth,
-        ImageResourceDesc{.format = VK_FORMAT_D32_SFLOAT,
-                          .extent = createInfo.extent,
-                          .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT});
+    builder.AddResource(MeshletVisibility::kVisibilityMeshlet,
+                        ImageResourceDesc{.format = VK_FORMAT_R32_UINT,
+                                          .extent = createInfo.extent,
+                                          .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                   VK_IMAGE_USAGE_TRANSFER_SRC_BIT});
+    builder.AddResource(MeshletVisibility::kVisibilityTriangle,
+                        ImageResourceDesc{.format = VK_FORMAT_R32_UINT,
+                                          .extent = createInfo.extent,
+                                          .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                   VK_IMAGE_USAGE_TRANSFER_SRC_BIT});
+    builder.AddResource(MeshletVisibility::kVisibilityDepth,
+                        ImageResourceDesc{.format = VK_FORMAT_D32_SFLOAT,
+                                          .extent = createInfo.extent,
+                                          .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT});
 
-    const std::array<glm::vec4, 6> frustumPlanes = ExtractReversedZFrustumPlanes(createInfo.viewProj);
-    const glm::vec4 cameraPosition(createInfo.cameraPosition, 1.0F);
+    // Resolve the camera when the nodes execute, not when the pass is declared: the app's camera moves
+    // every frame and the graph is built once. Tests that pass only the static fields keep that behavior.
+    const auto currentCamera =
+        [viewProj = createInfo.viewProj, cameraPosition = createInfo.cameraPosition,
+         provider = createInfo.cameraProvider](glm::mat4& outViewProj, glm::vec3& outCameraPosition)
+    {
+        if (provider)
+        {
+            provider(outViewProj, outCameraPosition);
+            return;
+        }
+        outViewProj = viewProj;
+        outCameraPosition = cameraPosition;
+    };
 
     RenderGraphNodeCreateInfo cull{};
     cull.nodeName = MeshletVisibility::kCullNode;
@@ -190,7 +227,7 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
          .kind = ResourceKind::BUFFER},
     };
     cull.shaderNames = {"meshletCull.comp.heap"};
-    cull.execute = [frustumPlanes, cameraPosition, candidateCount, commandCapacity](RenderGraphNodeContext& context)
+    cull.execute = [currentCamera, candidateCount, commandCapacity](RenderGraphNodeContext& context)
     {
         const auto* pCount = context.GetResource<IGraphBuffer>(MeshletVisibility::kDrawCount);
         if (pCount == nullptr) Fail("the draw-count resource does not resolve as a buffer");
@@ -205,9 +242,14 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
         fillDependency.pMemoryBarriers = &fillBarrier;
         vkCmdPipelineBarrier2(context.commandBuffer, &fillDependency);
 
+        glm::mat4 viewProj{};
+        glm::vec3 cameraPosition{};
+        currentCamera(viewProj, cameraPosition);
+        const std::array<glm::vec4, 6> frustumPlanes = ExtractReversedZFrustumPlanes(viewProj);
+
         MeshletCullPush push{};
         for (size_t plane = 0; plane < frustumPlanes.size(); ++plane) push.frustumPlanes[plane] = frustumPlanes[plane];
-        push.cameraPosition = cameraPosition;
+        push.cameraPosition = glm::vec4(cameraPosition, 1.0F);
         push.candidates =
             GPU_UINT2(RequiredHeapIndex(context, MeshletVisibility::kCandidates, ResourceUsage::STORAGE_BUFFER), 0);
         push.instances =
@@ -303,8 +345,13 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
     meshletClear.color.uint32[3] = MESHLET_VISIBILITY_BACKGROUND;
     mesh.attachmentClearValues = {meshletClear, meshletClear};
     mesh.depthStencilClearValue = VkClearDepthStencilValue{.depth = 0.0F, .stencil = 0};
-    mesh.execute = [viewProj = createInfo.viewProj, candidateCount](RenderGraphNodeContext& context)
+    mesh.execute = [currentCamera, candidateCount](RenderGraphNodeContext& context)
     {
+        glm::mat4 viewProj{};
+        glm::vec3 cameraPosition{};
+        currentCamera(viewProj, cameraPosition);
+        static_cast<void>(cameraPosition);
+
         MeshletMeshPush push{};
         push.viewProj = viewProj;
         push.drawData =

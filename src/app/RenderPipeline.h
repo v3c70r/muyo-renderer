@@ -24,6 +24,7 @@ namespace Muyo
 {
 class Camera;
 class DebugUIOverlay;
+class MeshletScene;
 class Swapchain;
 class TextureResource;
 struct DrawLists;
@@ -58,9 +59,15 @@ struct RenderPipelineCreateInfo
     /// The gathered draw lists; the opaque list becomes GBUFFER's indirect commands. Used only
     /// during construction.
     const DrawLists* pDrawLists = nullptr;
+    /// When non-null, the frame renders the meshlet visibility path (MeshletCull -> MeshletVisibility ->
+    /// MeshletResolve -> UI -> Final) instead of GBUFFER -> LIGHTING -> UI -> Final. The scene must be
+    /// uploaded and outlive the pipeline; `pCamera` drives the cull and mesh nodes every execution.
+    MeshletScene* pMeshletScene = nullptr;
 };
 
-/// Owns the render graph builder and the assembled GBUFFER -> LIGHTING -> UI -> Final pipeline.
+/// Owns the render graph builder and the assembled pipeline. The default frame is
+/// GBUFFER -> LIGHTING -> UI -> Final; with `pMeshletScene` set it is
+/// MeshletCull -> MeshletVisibility -> MeshletResolve -> UI -> Final (the debug resolve writes Composite).
 class RenderPipeline
 {
 public:

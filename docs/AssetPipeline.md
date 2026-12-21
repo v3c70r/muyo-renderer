@@ -5,11 +5,13 @@ is documented in [`MeshPackageFormat.md`](MeshPackageFormat.md). This page cover
 fetched, what the compiler produces, the measured core-scene fingerprint, how to load the core scene
 in `helloVulkan`, and what is still deliberately missing.
 
-`helloVulkan` does **not** yet consume `.muyomesh` packages in its shipping frame path; it still imports
-glTF geometry for rendering. The renderer's first headless GPU meshlet path (`MeshletScene` /
-`MeshletVisibilityPass`) does consume the packages, and its tests cover GPU culling and mesh-shader
-visibility against CPU references; app/scene-node wiring is the next stacked slice. The measured core
-scene below is the common reference for both paths.
+`helloVulkan` consumes `.muyomesh` packages through its opt-in meshlet visibility debug path
+(`--meshlet-package`), which renders the GPU visibility ids through a debug resolve instead of the
+GBUFFER/LIGHTING material path; without the option it still imports glTF geometry for the legacy path.
+`MeshletScene` / `MeshletVisibilityPass` / `MeshletResolvePass` implement the GPU path, and the
+`[MeshletVisibility]` tests cover culling, visibility, resolve, the glTF-node/package join and the
+moving-camera provider against CPU references. The measured core scene below is the common reference
+for both paths.
 
 ## 1. What is in the tree
 
@@ -270,11 +272,93 @@ DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.
   (no ambient/IBL, hard contrast, missing leaf cards). The screenshot is evidence of import and
   resource binding, not a material/lighting quality reference.
 
-### 5.1 What is still missing (and is not claimed as done)
+### 5.1 `helloVulkan` meshlet debug path
+
+Passing `--meshlet-package FILE` switches `helloVulkan` to the GPU-driven meshlet debug path. One
+package must be supplied per scene file, in the same order as the positional glTF/GLB arguments
+(compile each with `muyo_assetc`; `muyo_assetc --inspect` validates the result). Without the option
+the app runs the unchanged GBUFFER/LIGHTING path.
+
+The app resolves `shaders/` and `assets/` relative to the working directory, so run it from the build
+directory.
+
+```sh
+# single-scene smoke test (compile from the repo root, run from the build dir)
+./build/muyo_assetc assets/triangle/scene.gltf -o /tmp/triangle.muyomesh
+cd build && ./helloVulkan assets/triangle/scene.gltf --meshlet-package /tmp/triangle.muyomesh
+```
+
+```sh
+# core Sponza, from the build directory (scene-file order and package order must match)
+S=../.cache/assets/intel_sponza
+P=../.cache/assets/compiled
+DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
+  ./helloVulkan \
+    $S/main_sponza/NewSponza_Main_glTF_003.gltf \
+    $S/pkg_a_curtains/NewSponza_Curtains_glTF.gltf \
+    $S/pkg_b_ivy/NewSponza_IvyGrowth_glTF.gltf \
+    $S/pkg_c_trees/NewSponza_CypressTree_glTF.gltf \
+    --meshlet-package $P/sponza-base.muyomesh \
+    --meshlet-package $P/curtains.muyomesh \
+    --meshlet-package $P/ivy.muyomesh \
+    --meshlet-package $P/trees.muyomesh
+```
+
+- **Frame graph:** with a package set, `RenderPipeline` declares
+  `MeshletCull -> MeshletVisibility -> MeshletResolve -> UI -> Final` and skips the GBUFFER and LIGHTING
+  nodes plus their graph imports (per-object, material, texture-table, draw-command and light buffers).
+  The app still runs its existing scene/light/per-object setup, uploads glTF vertex/index data for the
+  UI/Final quad, and creates material factor UBOs; the UI overlay and present path are unchanged. The app
+  requests `VK_EXT_mesh_shader` and the `meshShader` feature only in this mode; without packages the
+  device extension/feature set is the legacy one.
+- **Scene/package join:** `GLTFImporter` records each primitive's `(source file, glTF mesh, glTF
+  primitive, source hash)` on its `Submesh`; `MeshletSceneLoader` maps opaque draw-list submeshes to the
+  package mesh with the same source ids and adds one instance per submesh using the world matrix
+  `GatherDrawLists()` computed. A package compiled from a different file is rejected by comparing the
+  compiler's FNV-1a source hash (`MeshPackageHeader::sourceHash`) with the importer's hash, so passing
+  the base package for Ivy (or swapping two packages that both start at mesh 0) fails instead of drawing
+  the wrong geometry. Transparent submeshes are skipped and reported, including transparent-only nodes.
+  Missing packages, duplicate source ids, unmatched primitives and out-of-range file indices throw with
+  the file label, mesh and primitive. All join validation runs before the scene is mutated (a later
+  `AddPackage` failure still requires discarding the scene). The app prints the package, meshlet,
+  instance, candidate and skipped-transparent counts at startup.
+- **Camera:** `helloVulkan` builds its camera with explicit `glm::perspectiveRH_ZO` (standard Vulkan
+  `[0,1]`) rather than macro-dependent `glm::perspective`, whose header-only template instantiation can
+  resolve differently across translation units/link order. `MeshletVisibilityPass` resolves its camera
+  through a per-execution `cameraProvider`; the pipeline provider takes the arcball camera's current
+  view/projection and calls `BuildMeshletCamera` (reversed-Z conversion plus eye derivation), feeding
+  both the cull node (frustum planes, cone apex) and the mesh node (view-projection) every execution.
+- **Debug resolve:** `MeshletResolvePass` reads the two `R32_UINT` targets and `D32` depth through heap
+  sampled-image descriptors (`OpImageFetch`, no sampler) and writes the composite: an uncovered pixel
+  is the dark background; a covered pixel gets a deterministic palette from meshlet, instance and
+  triangle ids, shaded by reversed-Z depth. This is a visibility/debug view, not material lighting.
+- **Textureless import:** the meshlet path never samples material textures, so it sets
+  `SceneImportOptions::loadTextures = false` and skips the glTF image decode/upload (and the default
+  material/G-buffer material upload; material factor UBOs are still created). On the RDNA2 host the core
+  scene then imports in **2.9–3.5 s** instead of ~45 s and the triangle scene in **0.01 s**;
+  `--max-texture-size` is irrelevant in this mode. The environment HDR and UI font are still loaded for
+  the overlay.
+- **Observed core run:** 4 packages, 151,789 meshlets, 448 instances, 132,208 candidates and 6
+  transparent submeshes skipped (the three base decals, `master_material`'s `dirt_decal` and the two
+  Trees `LeafSpring` nodes); the app ran for 30 s with no validation error. A package paired with the
+  wrong scene file is rejected before any instance is added (e.g. the triangle glTF with
+  `sponza-base.muyomesh` reports the two source hashes in the error).
+- **Screenshot caveat:** `.cache/screenshots/hello-vulkan-meshlet-triangle.png` (git-ignored) shows the
+  palette/depth debug resolve, but it was captured before the textureless-import/default-material
+  optimization; its trace resource list still shows the pre-optimization `default`/`material_buffer`
+  entries. The resolve shader and graph wiring are unchanged; a fresh capture was not possible because
+  the Wayland session was locked.
+- **Limits:** the path is a debug/visibility target, not the shipping material path. It has no
+  materials, lighting, alpha-mask handling, transparency, Hi-Z/two-phase visibility, history
+  persistence, BDA draw records or benchmark mode; it uses the fixed heap slots of slice 1 and
+  `CullMode::NONE` (backface is decided at whole-meshlet cone granularity). Transparent submeshes are
+  omitted rather than blended. RDNA2 is the only row exercised so far.
+
+### 5.2 What is still missing (and is not claimed as done)
 
 | Area | Current state | Required for the stated delivery |
 | --- | --- | --- |
-| Mesh-shader consumption | `helloVulkan` renders glTF geometry. Muyo M1 landed mesh-shader graph pipelines in `5c32a7f`; the renderer's `MeshletScene` / `MeshletVisibilityPass` now consume `.muyomesh` in headless GPU tests (culling + mesh-shader visibility), but the app does not use the path yet | Wire packages into the app's mesh/visibility path with debug resolve; Muyo M13 and tracker #34 remain |
+| Mesh-shader consumption | `helloVulkan --meshlet-package` renders through `MeshletScene` + `MeshletVisibilityPass` + `MeshletResolvePass` (debug visibility palette; no material lighting, alpha or transparency). The default app path still renders glTF geometry through GBUFFER/LIGHTING | Material/lighting consumption of the visibility buffer, alpha-mask/transparency, Hi-Z/two-phase, BDA draw records; Muyo M13 and tracker #34 remain |
 | Alpha-mask testing | No imported material is `MASK`; `GLTFImporter` rejects `MASK`; no discard shader | Resolve the Trees `LeafSpring` BLEND-vs-MASK question (§3.1) and add alpha-test/shader support (#29) |
 | Transparency | `BLEND` submeshes are skipped by the G-buffer; no transparent pass | Transparent draw path + ordering/blending, or a derived material policy (#29) |
 | KTX2/BCn | Not implemented; uncompressed RGBA8 with mips and `--max-texture-size` is the bring-up path | libktx v4.4.2/`toktx`, BCn transport, format-aware upload/sampling (#2/#30) |
@@ -286,33 +370,35 @@ DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.
 
 The follow-up order matters: the alpha-mode question and the KTX2/mip/VRAM target are prerequisite
 decisions for calling the Sponza delivery complete. The geometry package path is unblocked on the Muyo side
-(M1 landed) and has a headless GPU visibility slice in the renderer, but still needs app/scene-node wiring
-and debug resolve (#34). The offline package and fingerprints above are usable for both.
+(M1 landed), the renderer now has the visibility pass, debug resolve and `helloVulkan` scene/package
+wiring, and the next steps are material/lighting consumption, alpha-mask/transparency and the two-phase
+visibility work (#34). The offline package and fingerprints above are usable for both paths.
 
-## 6. Verification (RDNA2 host; asset slice 2026-12-18, Muyo sync and meshlet slice 2026-12-20)
+## 6. Verification (RDNA2 host; asset slice 2026-12-18, Muyo sync and meshlet slice 2026-12-20, `helloVulkan` meshlet path 2026-12-21)
 
 - **Build:** Debug and Release configure/build against Vulkan SDK 1.4.363.0 in both the default and
   `-DFEATURE_RAY_TRACING=ON` configurations (`helloVulkan`, `muyo_assetc`, `tests`, `Shaders`), including
-  the new `muyo_meshpackage` runtime loader and meshlet shaders; no new warnings in changed sources. Muyo
-  is pinned at `5c32a7f` since 2026-12-20.
+  the `muyo_meshpackage` runtime loader, the visibility and debug-resolve shaders, and the app's
+  `MeshletSceneLoader` / `MeshletResolvePass`; no new warnings in changed sources. Muyo is pinned at
+  `5c32a7f` since 2026-12-20.
 - **Offline packages:** all four core packages pass `muyo_assetc --inspect` (header, content hash,
   section layout, codecs and structural validation). The compile itself rejects a triangle partition
   that does not account for every source triangle exactly once. A second compile of base Sponza with
   the current tool produced a byte-identical 96,999,184-byte package (same SHA-256
   `2f9a6a14…69b6`); reported package hashes are in `scripts/fingerprints/intel_sponza_core.json`.
-- **Full GPU suite after the meshlet visibility slice:** `./tests` on RADV REMBRANDT (Radeon 680M, Vulkan
-  1.4.363, Mesa 26.3.1, `VK_EXT_descriptor_heap` enabled, dedicated compute family):
-  - Debug default: **151 cases / 151 passed, 39,982 assertions**; Release default: **151 / 151,
-    39,982 assertions**;
-  - Debug with `-DFEATURE_RAY_TRACING=ON`: **157 cases / 157 passed, 40,092 assertions**; Release RT:
-    **157 / 157, 40,092 assertions**.
-  - No case skips on this device. The `[MeshletVisibility]` subset is **10 cases / 133 assertions**; the
+- **Full GPU suite after the `helloVulkan` meshlet integration:** `./tests` on RADV REMBRANDT (Radeon 680M,
+  Vulkan 1.4.363, Mesa 26.3.1, `VK_EXT_descriptor_heap` enabled, dedicated compute family):
+  - Debug default: **155 cases / 155 passed, 40,105 assertions**; Release default: **155 / 155,
+    40,105 assertions**;
+  - Debug with `-DFEATURE_RAY_TRACING=ON`: **161 cases / 161 passed, 40,215 assertions**; Release RT:
+    **161 / 161, 40,215 assertions**.
+  - No case skips on this device. The `[MeshletVisibility]` subset is **14 cases / 256 assertions**; the
     `[RayTracing]` subset remains 5 cases / 109 assertions and the B0 root-data probe 1 case / 1 assertion.
   - The debug callback intentionally triggers the one expected `VUID-vkWaitForFences-pFences-parameter`
     validation error; no other validation error was reported. This includes the `[AssetCompiler]`,
     `[TextureMips]`, `[Scene]`, `[RayTracing]`, `[DescriptorHeap]` and `[MeshletVisibility]` cases.
-- **Meshlet visibility slice (headless, Muyo M1):** the ten `[MeshletVisibility]` cases exercise
-  `MeshletScene` + `MeshletVisibilityPass` on RDNA2:
+- **Meshlet visibility slice and app integration (Muyo M1; RDNA2):** the fourteen `[MeshletVisibility]`
+  cases exercise `MeshletScene`, `MeshletVisibilityPass`, `MeshletResolvePass` and `MeshletSceneLoader`:
   - GPU culling matches the CPU reference for a front camera (frustum rejects far-side triangles and
     keeps both origin copies), a camera behind the plane (normal-cone culling rejects the single-sided
     copy and keeps the double-sided copy), a camera looking away (count 0, all pixels left at the
@@ -338,6 +424,40 @@ and debug resolve (#34). The offline package and fingerprints above are usable f
     mesh-task draw and performs no GPU-to-CPU readback; readback is test-only.
   - The raster pipeline uses `CullMode::NONE`; the only facing decision in this slice is the whole-meshlet
     normal-cone test, so individual back-facing triangles of a surviving meshlet still rasterise.
+  - Camera helpers convert `glm::perspectiveRH_ZO` (the app's explicit standard `[0,1]` projection) to
+    reversed-Z (near→1, far→0), preserving clip x/y/w, and `BuildMeshletCamera` composes it with a view
+    and recovers the world-space eye. The moving-camera test builds its cameras with `MakeAppCamera`
+    (standard projection + `BuildMeshletCamera`, the same helper `RenderPipeline` calls), so the pass
+    and resolve are exercised end to end with the app convention. A per-execution `cameraProvider` drives
+    both nodes without rebuilding the graph: the front camera produces 1 draw, 3,961 checked resolve
+    pixels (300 covered) and zero palette/depth mismatches; moving behind the single-sided triangle
+    produces 0 draws and 4,096 background pixels (0 covered); returning to the front restores 1 draw and
+    300 covered pixels. The resolve palette is compared against a CPU mirror of the shader (tolerance
+    4e-3 for RGBA16F; NaN pixels count as mismatches).
+  - `MeshletSceneLoader` imports `assets/triangle/scene.gltf` with `loadTextures=false` (zero textures
+    created), maps all three opaque submeshes to the three package meshes, verifies exact source mesh
+    ids `{0,1,2}`, source hashes and three distinct node world matrices (the test offsets the three
+    geometry nodes before gathering, because the stock glTF shares one transform). It maps a node with
+    two primitives to two package meshes, counts a transparent-only node as omitted, and rejects wrong
+    source mesh ids (`has no mesh for source mesh`), wrong source hashes (`has source hash ... imported
+    glTF has`), duplicate package source ids, null packages and out-of-range source file indices; all
+    rejected cases leave zero meshlets/candidates in the scene.
+- **`helloVulkan` meshlet debug path (RDNA2):**
+  - `assets/triangle/scene.gltf` + `/tmp/triangle.muyomesh`: device line reports
+    `VK_EXT_mesh_shader enabled (meshShader=true, taskShader=false)` and `meshShader=enabled`; import is
+    **0.01 s / 0 textures**, scene join reports **1 package, 3 meshlets, 3 instances, 3 candidates, 0
+    transparent submeshes skipped**, and the app ran with the debug resolve and no validation error. The
+    rendered frame is `.cache/screenshots/hello-vulkan-meshlet-triangle.png` (git-ignored), showing the
+    palette/depth debug resolve under the existing UI overlay; it predates the textureless-import
+    optimization (see the screenshot caveat in §5.1).
+  - Core Sponza (four files in §5.1 order, four matching packages): import is **3.5 s / 0 textures**, join
+    reports **4 packages, 151,789 meshlets, 448 instances, 132,208 candidates, 6 transparent submeshes
+    skipped**, and the app ran for 30 s with no validation error. No core screenshot was captured; the
+    run and join counts are the evidence here. Passing `sponza-base.muyomesh` for the triangle scene
+    instead is rejected with the source-hash error above.
+  - Legacy path without `--meshlet-package` on `assets/triangle/scene.gltf`: device line reports
+    `meshShader=supported` (not enabled), 6 textures / 3 materials imported, and the app ran for 8 s with
+    no validation error, confirming the default path is unchanged.
 - **Muyo `5c32a7f` sync only (before the meshlet slice):** Debug and Release default were **141 cases /
   141 passed, 39,849 assertions**; Debug and Release RT were **147 cases / 147 passed, 39,959
   assertions**. The five previously skipped RT heap/AS cases now executed through root-data TLAS
@@ -347,7 +467,9 @@ and debug resolve (#34). The offline package and fingerprints above are usable f
 - **RT build sanity:** `helloVulkan` built with `-DFEATURE_RAY_TRACING=ON` ran for 20 s on the 680M with
   `accelerationStructure=enabled rayTracingPipeline=enabled`; `assets/mazda_mx-5_spot` imported
   (71 textures at the 512 cap), with no validation error. This verifies the runtime-tier request path,
-  not a visual RT render; the meshlet slice is not wired into `helloVulkan` yet.
+  not a visual RT render. The meshlet path's device request (`--meshlet-package`) was exercised on the
+  default build; the RT build's meshlet path was built and its `[MeshletVisibility]` suite ran (14/14)
+  but the RT app was not run with package arguments.
 - **Visual import:** core scene rendered on the 680M at 1920×1080, 1024 texture cap, preview sun 20,
   `PhysCamera001` view; the captured frame is `.cache/screenshots/sponza-core-import.png`. This frame was
   captured on the 2026-12-18 asset slice (Muyo `d636ee7`); the Muyo sync and meshlet slice did not alter
