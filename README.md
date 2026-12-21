@@ -53,13 +53,24 @@ The Sponza core scene (base, Ivy, Curtains, Trees) is fetched hash-verified into
 `.cache/assets/`, and the offline `muyo_assetc` target compiles its primitives into versioned meshlet
 packages with 64v/126t as the default profile. [`docs/AssetPipeline.md`](docs/AssetPipeline.md) has the
 fetch/compile commands, measured core-scene fingerprint, the `helloVulkan` multi-scene import recipe,
-and the open alpha-mode/KTX2 items; [`docs/MeshPackageFormat.md`](docs/MeshPackageFormat.md) is the
-package format reference.
+the meshlet debug-path recipe, and the open alpha-mode/KTX2 items;
+[`docs/MeshPackageFormat.md`](docs/MeshPackageFormat.md) is the package format reference.
 
 ```sh
 python3 scripts/fetch_assets.py --group core
 cmake --build build --target muyo_assetc
 ./build/muyo_assetc --inspect .cache/assets/compiled/sponza-base.muyomesh
+```
+
+`helloVulkan` consumes packages through the meshlet visibility debug path when `--meshlet-package` is
+given (one package per scene file, in the same order). The debug resolve visualises meshlet, instance
+and triangle ids shaded by reversed-Z depth; it does not yet do material lighting, alpha masking or
+transparency. Packages are checked against the imported glTF's source hash, so a package paired with the
+wrong scene file is rejected rather than drawn at that file's transforms.
+
+```sh
+./build/muyo_assetc assets/triangle/scene.gltf -o /tmp/triangle.muyomesh
+cd build && ./helloVulkan assets/triangle/scene.gltf --meshlet-package /tmp/triangle.muyomesh
 ```
 
 ## Tests
@@ -83,10 +94,14 @@ request them at `CreateDevice`, and the RT heap graph cases and B0 probe pass th
 device address (Muyo M5), so they run on implementations whose acceleration-structure descriptor is
 16 bytes.
 
-The suite's `[MeshletVisibility]` cases use a separate fixture that requests `VK_EXT_mesh_shader` and
-exercise the first GPU-driven meshlet slice: `.muyomesh` package upload, GPU frustum/cone culling,
-indirect mesh-shader rasterisation and a CPU reference for culling, IDs and reversed-Z depth. They skip
-on a device without the mesh-shader tier; `helloVulkan` does not use this path yet.
+The suite's `[MeshletVisibility]` cases exercise the GPU-driven meshlet path: `.muyomesh` package upload,
+GPU frustum/cone culling, indirect mesh-shader rasterisation, a CPU reference for culling, IDs and
+reversed-Z depth, the glTF-node to package join (source ids, source hash, world matrices, multi-primitive,
+transparent omission and error cases) and the per-execution camera provider with the debug resolve. Most
+use a separate fixture that requests `VK_EXT_mesh_shader` and skip on a device without that tier; the
+camera-conversion helper case needs no device and the loader cases use the default device fixture.
+`helloVulkan` uses the same pass chain with `--meshlet-package`; its default (no package arguments)
+remains the GBUFFER/LIGHTING path.
 
 ## Capture
 

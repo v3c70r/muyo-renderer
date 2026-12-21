@@ -2,7 +2,6 @@
 
 #include <stdexcept>
 #define GLFW_INCLUDE_VULKAN
-#define GLM_FORCE_DEPTH_ZERO_TO_ONE
 
 #include <GLFW/glfw3.h>
 #include <vulkan/vulkan.h>
@@ -18,6 +17,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -33,6 +33,9 @@
 #include "Geometry.h"
 #include "ImGuiControl.h"
 #include "Material.h"
+#include "MeshPackage.h"
+#include "MeshletScene.h"
+#include "MeshletSceneLoader.h"
 #include "Passes/UIPass.h"
 #include "RenderGraph/RenderGraphBuilder.h"
 #include "RenderPipeline.h"
@@ -172,7 +175,7 @@ std::vector<const char *> GetRequiredInstanceExtensions()
     return vExtensions;
 }
 
-std::vector<const char *> GetRequiredDeviceExtensions()
+std::vector<const char *> GetRequiredDeviceExtensions(bool bMeshShader)
 {
     std::vector<const char *> vDeviceExtensions = {
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
@@ -197,6 +200,10 @@ std::vector<const char *> GetRequiredDeviceExtensions()
     // (VUID-VkDeviceCreateInfo-ppEnabledExtensionNames-02833), so rely on the core feature instead.
 #endif
     };
+    if (bMeshShader)
+    {
+        vDeviceExtensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+    }
     return vDeviceExtensions;
 }
 
@@ -215,6 +222,7 @@ int main(int argc, char **argv)
     // Before the window, the device and the swapchain: a missing argument is not worth ten seconds of
     // Vulkan start-up, and the usage text reads better as the first thing the process says.
     std::vector<std::string> sceneFiles;
+    std::vector<std::string> meshletPackageFiles;
     SceneImportOptions importOptions;
     std::optional<float> directionalLightIntensity;
     std::optional<std::array<float, 6>> cameraOverride;
@@ -224,8 +232,14 @@ int main(int argc, char **argv)
         if (argument == "--help" || argument == "-h")
         {
             std::cout << "usage: " << argv[0]
-                      << " <scene.gltf> [more scenes...] [--max-texture-size N] [--sun-intensity F] [--camera E,T]\n"
+                      << " <scene.gltf> [more scenes...] [--meshlet-package FILE]... [--max-texture-size N] "
+                         "[--sun-intensity F] [--camera E,T]\n"
                       << "  e.g. " << argv[0] << " assets/mazda_mx-5_spot/untitled.gltf\n"
+                      << "  --meshlet-package FILE\n"
+                      << "                        enable the meshlet visibility debug path; give one .muyomesh\n"
+                      << "                        package per scene file, in the same order (e.g. compile with\n"
+                      << "                        muyo_assetc and pass its output). The debug resolve has no\n"
+                      << "                        material lighting, so glTF material textures are not decoded\n"
                       << "  --max-texture-size N  cap each material texture's edge length (0 = source size)\n"
                       << "  --sun-intensity F     preview override for directional-light intensity; Sponza Base\n"
                       << "                        authors its SUN light at 0, so its direct lighting is black\n"
@@ -309,6 +323,16 @@ int main(int argc, char **argv)
             importOptions.maxTextureSize = value;
             continue;
         }
+        if (argument == "--meshlet-package")
+        {
+            if (++i >= argc)
+            {
+                std::cerr << argv[0] << ": missing value after --meshlet-package\n";
+                return 1;
+            }
+            meshletPackageFiles.emplace_back(argv[i]);
+            continue;
+        }
         if (!argument.empty() && argument[0] == '-')
         {
             std::cerr << argv[0] << ": unknown option '" << argument << "'\n";
@@ -319,9 +343,20 @@ int main(int argc, char **argv)
     if (sceneFiles.empty())
     {
         std::cerr << "usage: " << argv[0]
-                  << " <scene.gltf> [more scenes...] [--max-texture-size N] [--sun-intensity F] [--camera E,T]\n";
+                  << " <scene.gltf> [more scenes...] [--meshlet-package FILE]... [--max-texture-size N] "
+                     "[--sun-intensity F] [--camera E,T]\n";
         return 1;
     }
+    if (!meshletPackageFiles.empty() && meshletPackageFiles.size() != sceneFiles.size())
+    {
+        std::cerr << argv[0] << ": --meshlet-package was given " << meshletPackageFiles.size() << " time(s) for "
+                  << sceneFiles.size() << " scene file(s); give one package per scene file, in the same order\n";
+        return 1;
+    }
+    const bool bMeshletMode = !meshletPackageFiles.empty();
+    // The meshlet debug resolve reads ids and depth only; skip the glTF image decode/upload until the
+    // material/lighting path consumes it.
+    if (bMeshletMode) importOptions.loadTextures = false;
     // Muyo #324 removed the process-wide device and allocator: this host owns both and publishes them
     // through the renderer's handles for the source, swapchain and resource managers that consume them.
     VkRenderDevice device;
@@ -344,9 +379,16 @@ int main(int argc, char **argv)
     // Muyo M4 (#398): ray query, the RT pipeline and acceleration structures are runtime tiers. Requesting
     // the RT extensions above enables their primary features; the old pre-CreateDevice
     // IsRayTracingSupported() predicate is now a runtime question that is false until CreateDevice runs.
-    device.CreateDevice(GetRequiredDeviceExtensions(),  // Extensions
-                        std::vector<const char *>(),    // Layers
-                        &surface, std::vector<void *>());
+    // The meshlet debug path requests VK_EXT_mesh_shader and its meshShader feature; the legacy path
+    // keeps the previous extension/feature set unchanged.
+    VkPhysicalDeviceMeshShaderFeaturesEXT meshShaderFeatures{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    meshShaderFeatures.meshShader = VK_TRUE;
+    std::vector<void *> deviceFeatures;
+    if (bMeshletMode) deviceFeatures.push_back(&meshShaderFeatures);
+    device.CreateDevice(GetRequiredDeviceExtensions(bMeshletMode),  // Extensions
+                        std::vector<const char *>(),                // Layers
+                        &surface, deviceFeatures);
 
     memoryAllocator.Initalize(&device);
 
@@ -377,9 +419,13 @@ int main(int argc, char **argv)
         }
         std::cout << std::endl;
 
-        // Finalize material buffer
-        GetMaterialManager()->CreateDefaultMaterial();
-        GetMaterialManager()->UploadMaterialBuffer();
+        // Finalize material buffer. The meshlet debug path does not declare the GBUFFER/LIGHTING nodes
+        // or their material buffers, so only the legacy path pays for the default material and upload.
+        if (!bMeshletMode)
+        {
+            GetMaterialManager()->CreateDefaultMaterial();
+            GetMaterialManager()->UploadMaterialBuffer();
+        }
 
         // update framebuffer size
         Window::GetFramebufferSize(s_framebufferWidth, s_framebufferHeight);
@@ -421,7 +467,11 @@ int main(int argc, char **argv)
             cameraNear = framed.fNear;
             cameraFar = framed.fFar;
         }
-        auto pSceneCamera = std::make_unique<Arcball>(glm::perspective(kFovY, aspect, cameraNear, cameraFar),
+        // Explicit RH_ZO (standard Vulkan [0,1]) rather than the macro-dependent glm::perspective: the
+        // header-only GLM template otherwise resolves differently per TU/link order when only some TUs
+        // define GLM_FORCE_DEPTH_ZERO_TO_ONE. The meshlet path converts this standard projection to
+        // reversed-Z with MeshletVisibility::MakeReversedZProjection.
+        auto pSceneCamera = std::make_unique<Arcball>(glm::perspectiveRH_ZO(kFovY, aspect, cameraNear, cameraFar),
                                                       glm::lookAt(cameraEye, cameraCenter, glm::vec3(0.0f, 1.0f, 0.0f)),
                                                       cameraNear, cameraFar, static_cast<float>(s_framebufferWidth),
                                                       static_cast<float>(s_framebufferHeight));
@@ -443,6 +493,47 @@ int main(int argc, char **argv)
             std::cout << ", directional intensity " << *directionalLightIntensity;
         }
         std::cout << std::endl;
+
+        // The meshlet path consumes .muyomesh packages instead of the glTF vertex/index buffers. Packages
+        // are paired with scene files by order; the scene's opaque nodes provide world transforms and the
+        // source ids join each primitive to its compiled mesh.
+        std::unique_ptr<MeshletScene> pMeshletScene;
+        if (bMeshletMode)
+        {
+            std::vector<Assets::MeshPackage> packages;
+            packages.reserve(meshletPackageFiles.size());
+            for (const std::string &packageFile : meshletPackageFiles)
+            {
+                try
+                {
+                    packages.push_back(Assets::LoadMeshPackage(packageFile));
+                }
+                catch (const std::exception &e)
+                {
+                    throw std::runtime_error("helloVulkan: failed to load meshlet package '" + packageFile +
+                                             "': " + e.what());
+                }
+            }
+            std::vector<const Assets::MeshPackage *> packagePtrs;
+            packagePtrs.reserve(packages.size());
+            for (const Assets::MeshPackage &package : packages) packagePtrs.push_back(&package);
+            pMeshletScene = std::make_unique<MeshletScene>();
+            MeshletSceneLoadStats stats;
+            try
+            {
+                stats = LoadMeshletSceneFromDrawLists(*pMeshletScene, packagePtrs, dl, sceneFiles);
+            }
+            catch (const std::exception &e)
+            {
+                throw std::runtime_error(std::string("helloVulkan: failed to join meshlet packages to scenes: ") +
+                                         e.what());
+            }
+            pMeshletScene->Upload();
+            std::cout << "[meshlet] " << stats.packageCount << " package(s), " << stats.meshletCount << " meshlet(s), "
+                      << stats.instanceCount << " instance(s), " << stats.candidateCount << " candidate(s), "
+                      << stats.skippedTransparentSubmeshes << " transparent submesh(es) skipped (debug resolve path)"
+                      << std::endl;
+        }
 
         // ── The graph owns the frame loop and the present from here (#20 increment 1) ────────────────
         {
@@ -547,7 +638,8 @@ int main(int argc, char **argv)
                                          .pSwapchain = &swapchain,
                                          .pUIVertices = pUIVertices[0],
                                          .pUIIndices = pUIIndices[0],
-                                         .pDrawLists = &dl});
+                                         .pDrawLists = &dl,
+                                         .pMeshletScene = pMeshletScene.get()});
             // Record every execution for the trace page. The sink's presence is what turns tracing on,
             // and it costs one null check per node when the page is not shown.
             pipeline.SetTraceSink([page = pTracePage](RenderGraph::RenderGraphTrace trace)

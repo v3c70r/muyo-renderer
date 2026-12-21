@@ -15,10 +15,11 @@ SceneManager* GetSceneManager() { return &s_sceneManager; }
 
 void SceneManager::LoadScenesFromFiles(const std::vector<std::string>& paths, const SceneImportOptions& options)
 {
-    for (const std::string& sPath : paths)
+    for (std::size_t fileIndex = 0; fileIndex < paths.size(); ++fileIndex)
     {
+        const std::string& sPath = paths[fileIndex];
         GLTFImporter importer(options);
-        std::vector<Scene> scenes = importer.ImportScene(sPath);
+        std::vector<Scene> scenes = importer.ImportScene(sPath, static_cast<std::uint32_t>(fileIndex));
         const std::filesystem::path scenePath(sPath);
         for (Scene& scene : scenes)
         {

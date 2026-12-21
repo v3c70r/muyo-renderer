@@ -4,31 +4,43 @@
 // (instance, meshlet) pairs on the GPU with the same sphere/frustum and normal-cone math as a CPU
 // reference, and rasterises the surviving meshlets through a mesh+fragment pipeline into two R32_UINT
 // ID targets and a D32 reversed-Z depth target. These tests compare the GPU culling set, IDs and depth
-// against that CPU reference; app/scene wiring and debug resolve are follow-up stack layers.
+// against that CPU reference, then exercise the debug resolve and the per-execution camera provider that
+// the app uses to follow a moving camera.
 
 #include <algorithm>
 #include <array>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <glm/ext/matrix_clip_space.hpp>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_access.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "Geometry.h"
 #include "GraphicsTestEnv.h"
 #include "MeshPackage.h"
+#include "MeshVertex.h"
 #include "MeshletCompiler.h"
+#include "MeshletResolvePass.h"
 #include "MeshletScene.h"
+#include "MeshletSceneLoader.h"
 #include "MeshletVisibilityPass.h"
 #include "RenderGraph/RenderGraphBuilder.h"
 #include "RenderGraph/RenderGraphResources.h"
+#include "RenderResourceManager.h"
+#include "Scene.h"
+#include "SceneImporter.h"
 #include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
 
@@ -259,6 +271,20 @@ TestCamera MakeCamera(glm::vec3 eye, glm::vec3 target, glm::vec3 up = glm::vec3(
     camera.view = glm::lookAt(eye, target, up);
     camera.projection = ReversedZProjection(glm::radians(60.0F), 1.0F, nearPlane, farPlane);
     camera.viewProjection = camera.projection * camera.view;
+    return camera;
+}
+
+/// Camera built the way helloVulkan builds it: glm::perspectiveRH_ZO (the standard Vulkan [0,1]
+/// projection) and a lookAt view. The pass's reversed-Z view-projection and eye are composed with
+/// BuildMeshletCamera, the same helper RenderPipeline's provider calls.
+TestCamera MakeAppCamera(glm::vec3 eye, glm::vec3 target, glm::vec3 up = glm::vec3(0.0F, 1.0F, 0.0F),
+                         float nearPlane = 0.5F, float farPlane = 20.0F)
+{
+    TestCamera camera;
+    camera.eye = eye;
+    camera.view = glm::lookAt(eye, target, up);
+    camera.projection = glm::perspectiveRH_ZO(glm::radians(60.0F), 1.0F, nearPlane, farPlane);
+    MeshletVisibility::BuildMeshletCamera(camera.view, camera.projection, camera.viewProjection, camera.eye);
     return camera;
 }
 
@@ -664,7 +690,178 @@ void CheckPixelsMatchReference(const RunResult& gpu, const std::vector<CpuPixel>
     CHECK(depthMismatches == 0);
 }
 
+/// CPU mirror of meshletResolve.frag.heap's deterministic palette.
+glm::vec4 ExpectedResolveColor(uint32_t meshletId, uint32_t topology, float depth)
+{
+    if (meshletId == MESHLET_VISIBILITY_BACKGROUND)
+    {
+        return {0.035F, 0.04F, 0.055F, 1.0F};
+    }
+    const uint32_t instanceId = topology & MESHLET_INSTANCE_ID_MASK;
+    const uint32_t triangleId = topology >> MESHLET_TRIANGLE_ID_SHIFT;
+    uint32_t hash = meshletId * 2654435761u;
+    hash ^= instanceId * 40503u;
+    hash ^= triangleId * 2246822519u;
+    hash ^= hash >> 15;
+    glm::vec3 color = glm::vec3(static_cast<float>(hash & 255u), static_cast<float>((hash >> 8) & 255u),
+                                static_cast<float>((hash >> 16) & 255u)) /
+                      255.0F;
+    color = 0.25F + 0.75F * color;
+    const float shade = 0.35F + 0.65F * std::clamp(depth, 0.0F, 1.0F);
+    return {color * shade, 1.0F};
+}
+
+/// Read an R16G16B16A16_SFLOAT attachment written by the resolve node and decode it to floats.
+std::vector<glm::vec4> ReadRgba16fImage(const IGraphImage* pImage, uint32_t width, uint32_t height)
+{
+    if (pImage == nullptr) throw std::runtime_error("Resolve image did not resolve");
+    struct HalfPixel
+    {
+        uint16_t r;
+        uint16_t g;
+        uint16_t b;
+        uint16_t a;
+    };
+    static_assert(sizeof(HalfPixel) == 8, "RGBA16F pixel must be 8 bytes");
+    const size_t bytes = static_cast<size_t>(width) * height * sizeof(HalfPixel);
+    BufferResource readback(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, bytes);
+    GetRendererDevice()->ExecuteImmediateCommand(
+        [&](VkCommandBuffer commandBuffer)
+        {
+            VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            barrier.image = pImage->getImage();
+            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            dependency.imageMemoryBarrierCount = 1;
+            dependency.pImageMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(commandBuffer, &dependency);
+
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {width, height, 1};
+            vkCmdCopyImageToBuffer(commandBuffer, pImage->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   readback.buffer(), 1, &region);
+        });
+    std::vector<HalfPixel> packed(static_cast<size_t>(width) * height);
+    std::memcpy(packed.data(), readback.Map(), bytes);
+    readback.Unmap();
+    std::vector<glm::vec4> result;
+    result.reserve(packed.size());
+    for (const HalfPixel& pixel : packed)
+    {
+        const glm::vec2 rg =
+            glm::unpackHalf2x16(static_cast<uint32_t>(pixel.r) | (static_cast<uint32_t>(pixel.g) << 16));
+        const glm::vec2 ba =
+            glm::unpackHalf2x16(static_cast<uint32_t>(pixel.b) | (static_cast<uint32_t>(pixel.a) << 16));
+        result.emplace_back(rg.x, rg.y, ba.x, ba.y);
+    }
+    return result;
+}
+
+void CheckResolveMatchesReference(const std::vector<glm::vec4>& image, const MeshletScene& scene,
+                                  const TestCamera& camera, bool bExpectCoverage)
+{
+    const std::vector<VisiblePair> visible = CpuCull(scene, camera);
+    const std::vector<CpuPixel> reference = RasterizeReference(scene, visible, camera.viewProjection);
+    REQUIRE(image.size() == reference.size());
+
+    size_t checked = 0;
+    size_t covered = 0;
+    size_t mismatches = 0;
+    for (size_t i = 0; i < reference.size(); ++i)
+    {
+        if (reference[i].bAmbiguous) continue;
+        ++checked;
+        glm::vec4 expected;
+        if (reference[i].bCovered)
+        {
+            ++covered;
+            expected = ExpectedResolveColor(reference[i].meshletId, reference[i].topology, reference[i].depth);
+        }
+        else
+        {
+            expected = ExpectedResolveColor(MESHLET_VISIBILITY_BACKGROUND, MESHLET_VISIBILITY_BACKGROUND, 0.0F);
+        }
+        const glm::vec4 delta = glm::abs(image[i] - expected);
+        if (glm::any(glm::isnan(image[i])) || glm::any(glm::isnan(expected)) ||
+            glm::any(glm::greaterThan(delta, glm::vec4(0.004F))))
+        {
+            ++mismatches;
+        }
+    }
+    INFO("resolve checked " << checked << " pixels (" << covered << " covered); mismatches=" << mismatches);
+    REQUIRE(checked > 1000);
+    if (bExpectCoverage)
+        REQUIRE(covered > 100);
+    else
+        CHECK(covered == 0);
+    CHECK(mismatches == 0);
+}
+
 }  // namespace
+
+TEST_CASE("MeshletVisibility: reversed-Z camera helpers convert a standard projection and view", "[MeshletVisibility]")
+{
+    const float nearPlane = 0.5F;
+    const float farPlane = 20.0F;
+    const glm::mat4 standard = glm::perspectiveRH_ZO(glm::radians(60.0F), 1.5F, nearPlane, farPlane);
+    const glm::mat4 reversed = MeshletVisibility::MakeReversedZProjection(standard);
+    const auto ndcZ = [](const glm::mat4& projection, float viewZ)
+    {
+        const glm::vec4 clip = projection * glm::vec4(0.0F, 0.0F, viewZ, 1.0F);
+        return clip.z / clip.w;
+    };
+    CHECK(ndcZ(standard, -nearPlane) == Catch::Approx(0.0F).margin(1e-5F));
+    CHECK(ndcZ(standard, -farPlane) == Catch::Approx(1.0F).margin(1e-5F));
+    CHECK(ndcZ(reversed, -nearPlane) == Catch::Approx(1.0F).margin(1e-5F));
+    CHECK(ndcZ(reversed, -farPlane) == Catch::Approx(0.0F).margin(1e-5F));
+
+    // Only the clip-z row changes; x/y/w stay identical.
+    const glm::vec4 point(0.6F, -0.4F, -3.0F, 1.0F);
+    const glm::vec4 standardClip = standard * point;
+    const glm::vec4 reversedClip = reversed * point;
+    CHECK(reversedClip.x == Catch::Approx(standardClip.x));
+    CHECK(reversedClip.y == Catch::Approx(standardClip.y));
+    CHECK(reversedClip.w == Catch::Approx(standardClip.w));
+    CHECK(reversedClip.z == Catch::Approx(standardClip.w - standardClip.z));
+
+    const glm::vec3 eye(3.0F, -2.0F, 5.0F);
+    const glm::mat4 view = glm::lookAt(eye, glm::vec3(0.0F), glm::vec3(0.0F, 1.0F, 0.0F));
+    CHECK(glm::length(MeshletVisibility::CameraPositionFromView(view) - eye) == Catch::Approx(0.0F).margin(1e-5F));
+
+    // helloVulkan's actual convention: explicit glm::perspectiveRH_ZO. Compose the camera the way
+    // RenderPipeline's provider does and check the pass inputs end to end.
+    const glm::mat4 appProjection = glm::perspectiveRH_ZO(glm::radians(60.0F), 1.5F, nearPlane, farPlane);
+    CHECK(ndcZ(appProjection, -nearPlane) == Catch::Approx(0.0F).margin(1e-5F));
+    CHECK(ndcZ(appProjection, -farPlane) == Catch::Approx(1.0F).margin(1e-5F));
+    for (int column = 0; column < 4; ++column)
+    {
+        for (int row = 0; row < 4; ++row)
+        {
+            CHECK(appProjection[column][row] == Catch::Approx(standard[column][row]).margin(1e-5F));
+        }
+    }
+
+    glm::mat4 composed = glm::mat4(1.0F);
+    glm::vec3 composedEye(0.0F);
+    MeshletVisibility::BuildMeshletCamera(view, appProjection, composed, composedEye);
+    const glm::mat4 appReversed = MeshletVisibility::MakeReversedZProjection(appProjection);
+    CHECK(ndcZ(appReversed, -nearPlane) == Catch::Approx(1.0F).margin(1e-5F));
+    CHECK(ndcZ(appReversed, -farPlane) == Catch::Approx(0.0F).margin(1e-5F));
+    CHECK(glm::length(composedEye - eye) == Catch::Approx(0.0F).margin(1e-5F));
+    const glm::vec4 standardViewClip = standard * view * point;
+    const glm::vec4 composedClip = composed * point;
+    CHECK(composedClip.x == Catch::Approx(standardViewClip.x));
+    CHECK(composedClip.y == Catch::Approx(standardViewClip.y));
+    CHECK(composedClip.w == Catch::Approx(standardViewClip.w));
+    CHECK(composedClip.z == Catch::Approx(standardViewClip.w - standardViewClip.z));
+}
 
 TEST_CASE_METHOD(GraphicsMeshTestEnv, "MeshletVisibility: fixture requests the mesh-shader tier", "[MeshletVisibility]")
 {
@@ -1062,4 +1259,340 @@ TEST_CASE_METHOD(GraphicsMeshTestEnv, "MeshletVisibility: validates packages and
     CHECK_THROWS_WITH(scene.AddPackage(leftPackage), ContainsSubstring("after Upload"));
     CHECK_THROWS_WITH(scene.AddInstance(packageIndex, 0, glm::mat4(1.0F)), ContainsSubstring("after Upload"));
     CHECK_THROWS_WITH(scene.Upload(), ContainsSubstring("more than once"));
+}
+
+TEST_CASE_METHOD(GraphicsMeshTestEnv,
+                 "MeshletVisibility: camera provider drives culling and debug resolve per execution",
+                 "[MeshletVisibility]")
+{
+    RequireMeshletDevice();
+
+    TestMesh mesh;
+    mesh.meshlets = {MakeTriangle({-1.0F, -1.0F, 0.0F}, {1.0F, -1.0F, 0.0F}, {-1.0F, 1.0F, 0.0F})};
+    const Assets::MeshPackage package = BuildPackage({mesh});
+    MeshletScene scene;
+    const uint32_t packageIndex = scene.AddPackage(package);
+    scene.AddInstance(packageIndex, 0, glm::mat4(1.0F));
+    scene.Upload();
+    REQUIRE(scene.GetCandidateCount() == 1);
+
+    // A full-screen quad in clip space for triangle.vert; UV (0,0) is the top-left pixel, matching the
+    // visibility targets and the CPU reference's row order.
+    const std::vector<Vertex> quadVertices = {
+        {{-1.0F, -1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, {0.0F, 0.0F, 0.0F, 0.0F}},
+        {{1.0F, -1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, {1.0F, 0.0F, 0.0F, 0.0F}},
+        {{1.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, {1.0F, 1.0F, 1.0F, 0.0F}},
+        {{-1.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, {0.0F, 1.0F, 1.0F, 0.0F}},
+    };
+    const std::vector<Index> quadIndices = {0, 1, 2, 2, 3, 0};
+    auto* pQuadVertices =
+        GetRenderResourceManager()->GetVertexBuffer<Vertex>("MeshletResolveTestQuadVertices", quadVertices);
+    auto* pQuadIndices = GetRenderResourceManager()->GetIndexBuffer("MeshletResolveTestQuadIndices", quadIndices);
+    REQUIRE(pQuadVertices != nullptr);
+    REQUIRE(pQuadIndices != nullptr);
+
+    TestCamera currentCamera = MakeAppCamera({0.0F, 0.0F, 4.0F}, {0.0F, 0.0F, 0.0F});
+    const TestCamera frontCamera = currentCamera;
+    const TestCamera rearCamera = MakeAppCamera({0.0F, 0.0F, -4.0F}, {0.0F, 0.0F, 0.0F});
+
+    constexpr const char* kQuadVertices = "MeshletResolveTestQuadVertices";
+    constexpr const char* kQuadIndices = "MeshletResolveTestQuadIndices";
+    constexpr const char* kResolveOutput = "MeshletResolveTestColor";
+    RenderGraphBuilder builder(GetRendererGraphServices());
+    builder.ImportResource(kQuadVertices, pQuadVertices);
+    builder.ImportResource(kQuadIndices, pQuadIndices);
+    MeshletVisibilityPassCreateInfo visibilityInfo{};
+    visibilityInfo.extent = {kExtent, kExtent};
+    visibilityInfo.pScene = &scene;
+    // The static fields are deliberately stale (identity/zero): only the provider may drive the camera.
+    visibilityInfo.viewProj = glm::mat4(1.0F);
+    visibilityInfo.cameraPosition = glm::vec3(0.0F);
+    visibilityInfo.cameraProvider = [&currentCamera](glm::mat4& viewProj, glm::vec3& cameraPosition)
+    {
+        // Same composition RenderPipeline's provider performs: the camera keeps its standard [0,1]
+        // projection and the pass receives reversed-Z + the derived eye every execution.
+        MeshletVisibility::BuildMeshletCamera(currentCamera.view, currentCamera.projection, viewProj, cameraPosition);
+    };
+    AddMeshletVisibilityPass(builder, visibilityInfo);
+    AddMeshletResolvePass(builder, MeshletResolvePassCreateInfo{.extent = {kExtent, kExtent},
+                                                                .outputImage = kResolveOutput,
+                                                                .vertexBuffer = kQuadVertices,
+                                                                .indexBuffer = kQuadIndices,
+                                                                .quadIndexCount = 6,
+                                                                .quadIndexOffset = 0});
+    builder.Build();
+
+    const auto readState = [&]()
+    {
+        const RunResult run = ReadRunResult(builder, /*bReadImages=*/false);
+        const auto* pResolve = dynamic_cast<const IGraphImage*>(builder.ResolveResource(kResolveOutput));
+        return std::pair<RunResult, std::vector<glm::vec4>>{run, ReadRgba16fImage(pResolve, kExtent, kExtent)};
+    };
+
+    builder.Execute();
+    auto [frontRun, frontImage] = readState();
+    REQUIRE(frontRun.count == 1);
+    CheckResolveMatchesReference(frontImage, scene, frontCamera, /*bExpectCoverage=*/true);
+
+    // Move the camera behind the single-sided triangle without rebuilding the graph: the provider must
+    // make the cull node reject the meshlet and the resolve node overwrite every pixel with background.
+    currentCamera = rearCamera;
+    builder.Execute();
+    auto [rearRun, rearImage] = readState();
+    CHECK(rearRun.count == 0);
+    CheckResolveMatchesReference(rearImage, scene, rearCamera, /*bExpectCoverage=*/false);
+
+    currentCamera = frontCamera;
+    builder.Execute();
+    auto [secondFrontRun, secondFrontImage] = readState();
+    CHECK(secondFrontRun.count == 1);
+    CheckResolveMatchesReference(secondFrontImage, scene, frontCamera, /*bExpectCoverage=*/true);
+}
+
+TEST_CASE_METHOD(GraphicsTestEnv, "MeshletVisibility: loader joins imported glTF nodes to a compiled package",
+                 "[MeshletVisibility]")
+{
+    // The importer reads the triangle scene directly (not through the process-wide SceneManager) so the
+    // test owns the only scenes and can verify the world transforms the loader consumes.
+    SceneImportOptions importOptions;
+    importOptions.loadTextures = false;
+    const size_t texturesBefore = GetTextureResourceManager()->GetTextures().size();
+    GLTFImporter importer(importOptions);
+    std::vector<Scene> scenes = importer.ImportScene("assets/triangle/scene.gltf", /*sourceFileIndex=*/0);
+    REQUIRE(scenes.size() == 1);
+    CHECK(GetTextureResourceManager()->GetTextures().size() == texturesBefore);
+
+    const Assets::MeshPackage compiled = Assets::CompileGltfToMeshPackage("assets/triangle/scene.gltf");
+    const Assets::MeshPackage package = Assets::ParseMeshPackage(Assets::SerializeMeshPackage(compiled));
+    REQUIRE(package.header.sourceHash != 0);
+
+    // Give each geometry node a distinct local offset keyed by its source mesh index. The triangle glTF's
+    // three mesh nodes otherwise share one world transform, so a loader that mixed up nodes or used the
+    // wrong node's matrix could still match an order-only expected list.
+    std::function<void(SceneNode*)> offsetNodes = [&](SceneNode* pNode)
+    {
+        if (auto* pGeometryNode = dynamic_cast<GeometrySceneNode*>(pNode))
+        {
+            const Geometry* pGeometry = pGeometryNode->GetGeometry();
+            REQUIRE(pGeometry != nullptr);
+            REQUIRE(!pGeometry->getSubmeshes().empty());
+            const uint32_t sourceMesh = pGeometry->getSubmeshes().front()->GetSourceMeshIndex();
+            pGeometryNode->SetMatrix(
+                glm::translate(glm::mat4(1.0F), glm::vec3(3.0F * sourceMesh, -2.0F * sourceMesh, 0.5F * sourceMesh)));
+        }
+        for (const auto& pChild : pNode->GetChildren())
+        {
+            offsetNodes(pChild.get());
+        }
+    };
+    offsetNodes(scenes[0].GetRoot());
+
+    DrawLists drawLists;
+    {
+        const DrawLists& sceneLists = scenes[0].GatherDrawLists();
+        for (size_t list = 0; list < DrawLists::DL_COUNT; ++list)
+        {
+            drawLists.m_aDrawLists[list] = sceneLists.m_aDrawLists[list];
+        }
+    }
+
+    std::vector<uint32_t> sourceMeshes;
+    std::vector<glm::mat4> expectedWorld;
+    for (const SceneNode* pNode : drawLists.m_aDrawLists[DrawLists::DL_OPAQUE])
+    {
+        const auto* pGeometryNode = static_cast<const GeometrySceneNode*>(pNode);
+        const Geometry* pGeometry = pGeometryNode->GetGeometry();
+        REQUIRE(pGeometry != nullptr);
+        for (const auto& pSubmesh : pGeometry->getSubmeshes())
+        {
+            CHECK(pSubmesh->GetSourceFileIndex() == 0);
+            CHECK(pSubmesh->GetSourcePrimitiveIndex() == 0);
+            CHECK(pSubmesh->GetSourceHash() == package.header.sourceHash);
+            sourceMeshes.push_back(pSubmesh->GetSourceMeshIndex());
+            if (pSubmesh->HasMaterial() && pSubmesh->GetMaterial().IsTransparent()) continue;
+            expectedWorld.push_back(pGeometry->GetWorldMatrix());
+        }
+    }
+    std::sort(sourceMeshes.begin(), sourceMeshes.end());
+    REQUIRE(sourceMeshes.size() == 3);
+    CHECK(sourceMeshes == std::vector<uint32_t>{0, 1, 2});
+    REQUIRE(expectedWorld.size() == 3);
+    CHECK(expectedWorld[0] != expectedWorld[1]);
+    CHECK(expectedWorld[1] != expectedWorld[2]);
+    CHECK(expectedWorld[0] != expectedWorld[2]);
+
+    MeshletScene meshletScene;
+    const std::array<const Assets::MeshPackage*, 1> packages = {&package};
+    const std::array<std::string, 1> labels = {"assets/triangle/scene.gltf"};
+    const MeshletSceneLoadStats stats = LoadMeshletSceneFromDrawLists(meshletScene, packages, drawLists, labels);
+    CHECK(stats.packageCount == 1);
+    CHECK(stats.instanceCount == 3);
+    CHECK(stats.meshletCount == package.meshlets.size());
+    CHECK(stats.candidateCount == package.meshlets.size());
+    CHECK(stats.skippedTransparentSubmeshes == 0);
+
+    const auto& instances = meshletScene.GetCpuInstances();
+    REQUIRE(instances.size() == expectedWorld.size());
+    bool bSawNonIdentity = false;
+    for (size_t i = 0; i < instances.size(); ++i)
+    {
+        CHECK(instances[i].world == expectedWorld[i]);
+        for (int column = 0; column < 4; ++column)
+        {
+            for (int row = 0; row < 4; ++row)
+            {
+                if (instances[i].world[column][row] != glm::mat4(1.0F)[column][row]) bSawNonIdentity = true;
+            }
+        }
+    }
+    CHECK(bSawNonIdentity);
+    CHECK(instances[0].world != instances[1].world);
+    CHECK(instances[1].world != instances[2].world);
+    CHECK(instances[0].world != instances[2].world);
+
+    // The package's source ids are the join key: changing one makes the matching primitive unmatchable,
+    // which must throw with the source mesh/primitive in the message instead of drawing the wrong mesh.
+    Assets::MeshPackage mismatched = package;
+    mismatched.meshes[0].sourceMeshIndex = 99;
+    MeshletScene mismatchScene;
+    const std::array<const Assets::MeshPackage*, 1> mismatchedPackages = {&mismatched};
+    CHECK_THROWS_WITH(
+        LoadMeshletSceneFromDrawLists(mismatchScene, mismatchedPackages, drawLists, labels),
+        ContainsSubstring("assets/triangle/scene.gltf") && ContainsSubstring("has no mesh for source mesh"));
+    CHECK(mismatchScene.GetMeshletCount() == 0);
+    CHECK(mismatchScene.GetCandidateCount() == 0);
+
+    // A package compiled from another file fails the source-hash check even if its source ids happen to
+    // cover the same indices (all glTF files start at mesh 0), so order-only CLI pairing cannot silently
+    // draw the wrong file's geometry.
+    Assets::MeshPackage wrongSource = package;
+    wrongSource.header.sourceHash ^= 1;
+    MeshletScene wrongSourceScene;
+    const std::array<const Assets::MeshPackage*, 1> wrongSourcePackages = {&wrongSource};
+    CHECK_THROWS_WITH(LoadMeshletSceneFromDrawLists(wrongSourceScene, wrongSourcePackages, drawLists, labels),
+                      ContainsSubstring("has source hash") && ContainsSubstring("imported glTF has"));
+    CHECK(wrongSourceScene.GetMeshletCount() == 0);
+
+    Assets::MeshPackage duplicateSource = package;
+    duplicateSource.meshes[1].sourceMeshIndex = duplicateSource.meshes[0].sourceMeshIndex;
+    duplicateSource.meshes[1].sourcePrimitiveIndex = duplicateSource.meshes[0].sourcePrimitiveIndex;
+    MeshletScene duplicateScene;
+    const std::array<const Assets::MeshPackage*, 1> duplicatePackages = {&duplicateSource};
+    CHECK_THROWS_WITH(LoadMeshletSceneFromDrawLists(duplicateScene, duplicatePackages, drawLists, labels),
+                      ContainsSubstring("duplicate source mesh/primitive"));
+    CHECK(duplicateScene.GetMeshletCount() == 0);
+
+    const std::array<const Assets::MeshPackage*, 1> nullPackages = {nullptr};
+    MeshletScene nullScene;
+    CHECK_THROWS_WITH(LoadMeshletSceneFromDrawLists(nullScene, nullPackages, drawLists, labels),
+                      ContainsSubstring("no package was loaded for 'assets/triangle/scene.gltf'"));
+    CHECK(nullScene.GetMeshletCount() == 0);
+
+    // A submesh whose source file index is beyond the package list is rejected before any package is
+    // committed (the caller must provide exactly one package per scene file).
+    const SceneNode* pFirstNode = drawLists.m_aDrawLists[DrawLists::DL_OPAQUE].front();
+    Submesh* pFirstSubmesh =
+        static_cast<const GeometrySceneNode*>(pFirstNode)->GetGeometry()->getSubmeshes().front().get();
+    const uint32_t savedMesh = pFirstSubmesh->GetSourceMeshIndex();
+    const uint64_t savedHash = pFirstSubmesh->GetSourceHash();
+    pFirstSubmesh->SetSource(1, savedMesh, 0, savedHash);
+    MeshletScene fileRangeScene;
+    CHECK_THROWS_WITH(LoadMeshletSceneFromDrawLists(fileRangeScene, packages, drawLists, labels),
+                      ContainsSubstring("references") && ContainsSubstring("only 1 package"));
+    CHECK(fileRangeScene.GetMeshletCount() == 0);
+    pFirstSubmesh->SetSource(0, savedMesh, 0, savedHash);
+
+    // Transparent-only nodes are absent from DL_OPAQUE but still reported as omitted from the meshlet
+    // path (the core Sponza count depends on this).
+    Material& transparentMaterial = GetMaterialManager()->GetOrCreateMaterial("MeshletLoaderTransparentTest");
+    transparentMaterial.SetTransparent();
+    Geometry transparentGeometry(std::make_unique<Submesh>(0));
+    transparentGeometry.getSubmeshes().front()->SetMaterialIndex(transparentMaterial.GetMaterialIndex());
+    GeometrySceneNode transparentNode;
+    transparentNode.SetGeometry(&transparentGeometry);
+    DrawLists transparentOnly;
+    transparentOnly.m_aDrawLists[DrawLists::DL_TRANSPARENT].push_back(&transparentNode);
+    MeshletScene transparentScene;
+    const MeshletSceneLoadStats transparentStats =
+        LoadMeshletSceneFromDrawLists(transparentScene, packages, transparentOnly, labels);
+    CHECK(transparentStats.instanceCount == 0);
+    CHECK(transparentStats.candidateCount == 0);
+    CHECK(transparentStats.skippedTransparentSubmeshes == 1);
+    transparentMaterial.SetOpaque();
+
+    meshletScene.Upload();
+    CHECK(meshletScene.IsUploaded());
+}
+
+TEST_CASE_METHOD(GraphicsTestEnv, "MeshletVisibility: loader maps multiple primitives on one node",
+                 "[MeshletVisibility]")
+{
+    SceneImportOptions importOptions;
+    importOptions.loadTextures = false;
+    GLTFImporter importer(importOptions);
+    std::vector<Scene> scenes = importer.ImportScene("assets/triangle/scene.gltf", /*sourceFileIndex=*/0);
+    REQUIRE(scenes.size() == 1);
+
+    GeometrySceneNode* pGeometryNode = nullptr;
+    std::function<void(SceneNode*)> findGeometry = [&](SceneNode* pNode)
+    {
+        if (pGeometryNode == nullptr)
+        {
+            if (auto* pCandidate = dynamic_cast<GeometrySceneNode*>(pNode)) pGeometryNode = pCandidate;
+        }
+        for (const auto& pChild : pNode->GetChildren()) findGeometry(pChild.get());
+    };
+    findGeometry(scenes[0].GetRoot());
+    REQUIRE(pGeometryNode != nullptr);
+    Geometry* pGeometry = pGeometryNode->GetGeometry();
+    REQUIRE(pGeometry != nullptr);
+    REQUIRE(pGeometry->getSubmeshes().size() == 1);
+
+    const Submesh& firstSubmesh = *pGeometry->getSubmeshes().front();
+    const uint32_t sourceMesh = firstSubmesh.GetSourceMeshIndex();
+    const uint32_t materialIndex = firstSubmesh.GetMaterialIndex();
+    const uint64_t sourceHash = firstSubmesh.GetSourceHash();
+    REQUIRE(sourceHash != 0);
+
+    // Give the node a second primitive: same glTF mesh, primitive index 1. The synthetic package carries
+    // two meshes for (source mesh, primitive 0) and (source mesh, primitive 1).
+    auto pSecondSubmesh = std::make_unique<Submesh>(firstSubmesh.GetMeshIndex());
+    pSecondSubmesh->SetMaterialIndex(materialIndex);
+    pSecondSubmesh->SetSource(0, sourceMesh, 1, sourceHash);
+    pGeometry->appendSubmesh(std::move(pSecondSubmesh));
+
+    TestMesh primitive0;
+    primitive0.meshlets = {MakeQuad(-1.0F, 0.0F, 0.55F, 0.0F)};
+    TestMesh primitive1;
+    primitive1.meshlets = {MakeQuad(1.0F, 0.0F, 0.55F, 0.0F)};
+    Assets::MeshPackage package = BuildPackage({primitive0, primitive1});
+    package.header.sourceHash = sourceHash;
+    package.meshes[0].sourceMeshIndex = sourceMesh;
+    package.meshes[0].sourcePrimitiveIndex = 0;
+    package.meshes[1].sourceMeshIndex = sourceMesh;
+    package.meshes[1].sourcePrimitiveIndex = 1;
+
+    DrawLists drawLists;
+    const DrawLists& sceneLists = scenes[0].GatherDrawLists();
+    drawLists.m_aDrawLists[DrawLists::DL_OPAQUE] = {pGeometryNode};
+    drawLists.m_aDrawLists[DrawLists::DL_TRANSPARENT] = sceneLists.m_aDrawLists[DrawLists::DL_TRANSPARENT];
+
+    MeshletScene scene;
+    const std::array<const Assets::MeshPackage*, 1> packages = {&package};
+    const std::array<std::string, 1> labels = {"assets/triangle/scene.gltf"};
+    const MeshletSceneLoadStats stats = LoadMeshletSceneFromDrawLists(scene, packages, drawLists, labels);
+    CHECK(stats.packageCount == 1);
+    CHECK(stats.instanceCount == 2);
+    CHECK(stats.meshletCount == 2);
+    CHECK(stats.candidateCount == 2);
+    CHECK(stats.skippedTransparentSubmeshes == 0);
+
+    const auto& instances = scene.GetCpuInstances();
+    REQUIRE(instances.size() == 2);
+    CHECK(instances[0].world == pGeometry->GetWorldMatrix());
+    CHECK(instances[1].world == pGeometry->GetWorldMatrix());
+    const auto& candidates = scene.GetCpuCandidates();
+    REQUIRE(candidates.size() == 2);
+    CHECK(candidates[0].meshletIndex == 0);
+    CHECK(candidates[1].meshletIndex == 1);
 }

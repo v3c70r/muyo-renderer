@@ -3,13 +3,16 @@
 #include <tiny_gltf.h>
 
 #include <cassert>
+#include <fstream>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <memory>
 #include <sstream>  // std::stringstream
 #include <stdexcept>
+#include <vector>
 
+#include "AssetHash.h"
 #include "Geometry.h"
 #include "LightSceneNode.h"
 #include "Material.h"
@@ -51,12 +54,52 @@ void RequireGltfAccessor(const tinygltf::Accessor &accessor, const tinygltf::Buf
     RequireGltf(buffer.data.size() >= bufferView.byteOffset + accessor.byteOffset + byteStride * accessor.count,
                 sceneFile, std::string(attribute) + " buffer is shorter than the accessor range");
 }
+
+/// Mirrors the offline compiler's `SourceHash`: FNV-1a 64 over the source file bytes followed by every
+/// loaded glTF buffer. Packages carry this in their header; the scene/package join compares it so passing
+/// a package compiled from a different file fails instead of silently drawing that file's geometry.
+std::uint64_t ComputeSourceHash(const std::filesystem::path &sceneFile, const tinygltf::Model &model)
+{
+    std::ifstream input(sceneFile, std::ios::binary | std::ios::ate);
+    if (!input)
+    {
+        throw std::runtime_error("GLTFImporter: cannot reopen '" + sceneFile.string() + "' to hash its source");
+    }
+    const std::streampos end = input.tellg();
+    if (end < 0)
+    {
+        throw std::runtime_error("GLTFImporter: cannot determine the size of '" + sceneFile.string() + "'");
+    }
+    std::vector<std::uint8_t> sourceBytes(static_cast<std::size_t>(end));
+    input.seekg(0);
+    if (!sourceBytes.empty())
+    {
+        input.read(reinterpret_cast<char *>(sourceBytes.data()), static_cast<std::streamsize>(sourceBytes.size()));
+    }
+    if (!input)
+    {
+        throw std::runtime_error("GLTFImporter: cannot read '" + sceneFile.string() + "' to hash its source");
+    }
+
+    std::uint64_t hash =
+        Assets::Detail::HashBytes(Assets::Detail::kFnv1aOffset, sourceBytes.data(), sourceBytes.size());
+    for (const tinygltf::Buffer &buffer : model.buffers)
+    {
+        if (!buffer.data.empty())
+        {
+            hash = Assets::Detail::HashBytes(hash, buffer.data.data(), buffer.data.size());
+        }
+    }
+    return hash;
+}
 }  // namespace
 
-std::vector<Scene> GLTFImporter::ImportScene(const std::string &sSceneFile)
+std::vector<Scene> GLTFImporter::ImportScene(const std::string &sSceneFile, std::uint32_t sourceFileIndex)
 {
     std::vector<Scene> res;
     m_sceneFile = std::filesystem::path(sSceneFile);
+    m_nSourceFileIndex = sourceFileIndex;
+    m_nSourceHash = 0;
     if (std::filesystem::exists(sSceneFile))
     {
         tinygltf::TinyGLTF loader;
@@ -70,6 +113,7 @@ std::vector<Scene> GLTFImporter::ImportScene(const std::string &sSceneFile)
             throw std::runtime_error("GLTFImporter: failed to load '" + sSceneFile + "'" +
                                      (err.empty() ? std::string() : ": " + err));
         }
+        m_nSourceHash = ComputeSourceHash(m_sceneFile, model);
 
         res.resize(model.scenes.size());
         for (size_t i = 0; i < model.scenes.size(); i++)
@@ -94,7 +138,8 @@ std::vector<Scene> GLTFImporter::ImportScene(const std::string &sSceneFile)
                         const tinygltf::Mesh mesh = model.meshes[gltfNode.mesh];
                         pSceneNode = std::make_unique<GeometrySceneNode>();
                         CopyGLTFNode(*pSceneNode, gltfNode);
-                        ConstructGeometryNode(static_cast<GeometrySceneNode &>(*pSceneNode), mesh, model);
+                        ConstructGeometryNode(static_cast<GeometrySceneNode &>(*pSceneNode), mesh, model,
+                                              static_cast<std::uint32_t>(gltfNode.mesh));
                     }
                     else if (gltfNode.extensions.find(LIGHT_EXT_NAME) != gltfNode.extensions.end() &&
                              gltfNode.extensions.at(LIGHT_EXT_NAME).Has("light"))
@@ -224,7 +269,7 @@ void GLTFImporter::CopyGLTFNode(SceneNode &sceneNode, const tinygltf::Node &gltf
 }
 
 void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tinygltf::Mesh &mesh,
-                                         const tinygltf::Model &model)
+                                         const tinygltf::Model &model, std::uint32_t sourceMeshIndex)
 {
     std::vector<std::unique_ptr<Submesh>> vSubmeshes;
     bool bIsMeshEmissive = false;
@@ -233,8 +278,9 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
     glm::vec3 vAABBMin(std::numeric_limits<float>::max());
     glm::vec3 vAABBMax(std::numeric_limits<float>::min());
 
-    for (const auto &primitive : mesh.primitives)
+    for (std::size_t primitiveIndex = 0; primitiveIndex < mesh.primitives.size(); ++primitiveIndex)
     {
+        const tinygltf::Primitive &primitive = mesh.primitives[primitiveIndex];
         std::vector<glm::vec3> vPositions;
         std::vector<glm::vec2> vUV0s;
         std::vector<glm::vec2> vUV1s;
@@ -378,7 +424,8 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
         // Construct primitive name
         size_t nMeshIndex = GetMeshResourceManager()->AppendMesh(vVertices, vIndices);
         vSubmeshes.emplace_back(std::make_unique<Submesh>(nMeshIndex));
-
+        vSubmeshes.back()->SetSource(m_nSourceFileIndex, sourceMeshIndex, static_cast<std::uint32_t>(primitiveIndex),
+                                     m_nSourceHash);
 
         //  =========Material
         //
@@ -511,13 +558,23 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
                 {vEmissiveFactors.x, vEmissiveFactors.y, vEmissiveFactors.z},
                 {0, 0, 0, 0, 0, 0}};
 
-            material.SetMaterialParameterFactors(pbrMaterial, gltfMaterial.name)
-                .LoadTexture(Material::TEX_ALBEDO, sAlbedoTexPath, sAlbedoTexName, m_options.maxTextureSize)
-                .LoadTexture(Material::TEX_NORMAL, sNormalTexPath, sNormalTexName, m_options.maxTextureSize)
-                .LoadTexture(Material::TEX_METALNESS, sMetalnessTexPath, sMetalnessTexName, m_options.maxTextureSize)
-                .LoadTexture(Material::TEX_ROUGHNESS, sRoughnessTexPath, sRoughnessTexName, m_options.maxTextureSize)
-                .LoadTexture(Material::TEX_AO, sOcclusionTexPath, sOcclusionTexName, m_options.maxTextureSize)
-                .LoadTexture(Material::TEX_EMISSIVE, sEmissiveTexPath, sEmissiveTexName, m_options.maxTextureSize);
+            if (m_options.loadTextures)
+            {
+                material.SetMaterialParameterFactors(pbrMaterial, gltfMaterial.name)
+                    .LoadTexture(Material::TEX_ALBEDO, sAlbedoTexPath, sAlbedoTexName, m_options.maxTextureSize)
+                    .LoadTexture(Material::TEX_NORMAL, sNormalTexPath, sNormalTexName, m_options.maxTextureSize)
+                    .LoadTexture(Material::TEX_METALNESS, sMetalnessTexPath, sMetalnessTexName,
+                                 m_options.maxTextureSize)
+                    .LoadTexture(Material::TEX_ROUGHNESS, sRoughnessTexPath, sRoughnessTexName,
+                                 m_options.maxTextureSize)
+                    .LoadTexture(Material::TEX_AO, sOcclusionTexPath, sOcclusionTexName, m_options.maxTextureSize)
+                    .LoadTexture(Material::TEX_EMISSIVE, sEmissiveTexPath, sEmissiveTexName, m_options.maxTextureSize);
+            }
+            else
+            {
+                // Keep factors and the transparency classification; textures stay at their default ids.
+                material.SetMaterialParameterFactors(pbrMaterial, gltfMaterial.name);
+            }
 
             // `pbrMaterial` is fully initialised by the braced initialiser above, so this only needs to
             // hand its texture ids to the material. The `memcpy(&pbrMaterial, &pbrMaterial, ...)` that used
