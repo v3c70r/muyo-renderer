@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 #include "DescriptorHeapService.h"
 #include "RenderGraph/RenderGraphBuilder.h"
@@ -63,6 +64,14 @@ struct RenderPipelineCreateInfo
     /// MeshletResolve -> UI -> Final) instead of GBUFFER -> LIGHTING -> UI -> Final. The scene must be
     /// uploaded and outlive the pipeline; `pCamera` drives the cull and mesh nodes every execution.
     MeshletScene* pMeshletScene = nullptr;
+    /// Alpha mask for the meshlet path's cut-out node (#48), already in SHADER_READ_ONLY_OPTIMAL. When
+    /// the scene has AlphaMask meshlets and this is null, the pipeline uploads a 1x1 opaque mask, which
+    /// makes every cut-out texel pass (the pre-#48 look) rather than refusing to build. The debug
+    /// resolve binds no material textures, so one mask per scene is all it can offer today.
+    RenderGraph::IGraphImage* pMeshletAlphaMask = nullptr;
+    /// Sampler for `pMeshletAlphaMask` (nearest filtering keeps a 1-bit cut-out mask 1-bit). Ignored for
+    /// the opaque fallback mask, which uses `materialSampler`.
+    DescriptorSlot meshletAlphaMaskSampler{};
 };
 
 /// Owns the render graph builder and the assembled pipeline. The default frame is
@@ -92,5 +101,7 @@ public:
 
 private:
     RenderGraph::RenderGraphBuilder m_builder;
+    /// The opaque fallback mask, owned so the graph can import it for the pipeline's lifetime.
+    std::unique_ptr<TextureResource> m_pMeshletAlphaMaskFallback;
 };
 }  // namespace Muyo

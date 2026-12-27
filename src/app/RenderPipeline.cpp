@@ -179,6 +179,21 @@ RenderPipeline::RenderPipeline(const RenderGraphServices& services, const Render
             const glm::mat4 view = pCamera->GetViewMat();
             MeshletVisibility::BuildMeshletCamera(view, pCamera->GetProjMat(), viewProj, cameraPosition);
         };
+        // Cut-out node (#48): AlphaMask meshlets need a mask. Without a per-material one the app
+        // supplies an opaque 1x1 mask, so cut-out geometry draws as it did before (every texel passes)
+        // while the layering itself is in place for a real mask.
+        if (createInfo.pMeshletScene->HasAlphaMaskMeshlets() && createInfo.pMeshletAlphaMask == nullptr)
+        {
+            std::uint8_t kOpaqueWhite[4] = {255, 255, 255, 255};
+            m_pMeshletAlphaMaskFallback = std::make_unique<TextureResource>();
+            m_pMeshletAlphaMaskFallback->LoadPixels(kOpaqueWhite, 1, 1);
+            m_pMeshletAlphaMaskFallback->SetDebugName("MeshletCutoutOpaqueMask");
+        }
+        meshletPass.pAlphaMask =
+            createInfo.pMeshletAlphaMask != nullptr ? createInfo.pMeshletAlphaMask : m_pMeshletAlphaMaskFallback.get();
+        meshletPass.alphaMaskSamplerIndex = createInfo.pMeshletAlphaMask != nullptr
+                                                ? createInfo.meshletAlphaMaskSampler.index
+                                                : createInfo.materialSampler.index;
         AddMeshletVisibilityPass(m_builder, meshletPass);
         AddMeshletResolvePass(m_builder, MeshletResolvePassCreateInfo{.extent = createInfo.sceneExtent,
                                                                       .outputImage = GraphNames::kComposite,

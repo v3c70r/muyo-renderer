@@ -8,6 +8,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "RenderGraph/RenderGraphResources.h"
 #include "VkExtFuncsLoader.h"
@@ -81,12 +82,39 @@ uint32_t RequiredHeapIndex(RenderGraph::RenderGraphNodeContext& context, const c
     }
     return *index;
 }
+
+using namespace RenderGraph;
+
+ResourceUse BufferUse(const char* name, ResourceIOType io, ResourceUsage usage)
+{
+    return ResourceUse{.handle = ResourceHandle(name), .io = io, .usage = usage, .kind = ResourceKind::BUFFER};
+}
+
+ResourceUse ImageUse(const char* name, ResourceIOType io, ResourceUsage usage)
+{
+    return ResourceUse{.handle = ResourceHandle(name), .io = io, .usage = usage, .kind = ResourceKind::IMAGE};
+}
+
+/// Reset one indirect draw count to zero ahead of the cull dispatch, as the existing cull node does.
+void FillDrawCount(RenderGraphNodeContext& context, const char* name)
+{
+    const auto* pCount = context.GetResource<IGraphBuffer>(name);
+    if (pCount == nullptr) Fail(std::string("the '") + name + "' resource does not resolve as a buffer");
+    vkCmdFillBuffer(context.commandBuffer, pCount->buffer(), 0, sizeof(uint32_t), 0);
+    VkMemoryBarrier2 fillBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    fillBarrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    fillBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    fillBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    fillBarrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+    VkDependencyInfo fillDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    fillDependency.memoryBarrierCount = 1;
+    fillDependency.pMemoryBarriers = &fillBarrier;
+    vkCmdPipelineBarrier2(context.commandBuffer, &fillDependency);
+}
 }  // namespace
 
-void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
-                              const MeshletVisibilityPassCreateInfo& createInfo)
+void AddMeshletVisibilityPass(RenderGraphBuilder& builder, const MeshletVisibilityPassCreateInfo& createInfo)
 {
-    using namespace RenderGraph;
     MeshletScene* pScene = createInfo.pScene;
     if (pScene == nullptr)
     {
@@ -117,7 +145,8 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
         Fail("device mesh-shader limits cannot hold the compiled 64v/126t meshlet profile");
     }
     const VkPhysicalDeviceDescriptorHeapPropertiesEXT& heapLimits = pDevice->GetDescriptorHeapProperties();
-    if (heapLimits.maxPushDataSize < sizeof(MeshletCullPush) || heapLimits.maxPushDataSize < sizeof(MeshletMeshPush))
+    if (heapLimits.maxPushDataSize < sizeof(MeshletCullPush) || heapLimits.maxPushDataSize < sizeof(MeshletMeshPush) ||
+        heapLimits.maxPushDataSize < sizeof(MeshletCutoutPush))
     {
         Fail("device push-data limit " + std::to_string(heapLimits.maxPushDataSize) +
              " bytes cannot hold the meshlet push block");
@@ -132,8 +161,37 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
     // count can never exceed this capacity (and maxDrawCount below matches it).
     const uint32_t commandCapacity = std::max(1U, candidateCount);
 
+    // Cut-out stream (#48): present only when the scene has AlphaMask candidates. A scene without
+    // them declares no cut-out resources and no cut-out node, so its graph is unchanged.
+    const bool bCutout = pScene->HasAlphaMaskMeshlets();
+    uint32_t cutoutCapacity = 0;
+    if (bCutout)
+    {
+        if (createInfo.pAlphaMask == nullptr)
+        {
+            Fail("the scene has AlphaMask meshlets but the create info has no alpha mask image");
+        }
+        if (meshLimits.maxMeshOutputVertices < MESHLET_CUTOUT_MAX_VERTICES ||
+            meshLimits.maxMeshOutputPrimitives < MESHLET_CUTOUT_MAX_TRIANGLES)
+        {
+            Fail("device mesh-shader limits cannot hold the " + std::to_string(MESHLET_CUTOUT_MAX_VERTICES) + "v/" +
+                 std::to_string(MESHLET_CUTOUT_MAX_TRIANGLES) + "t cut-out profile");
+        }
+        cutoutCapacity = std::max(1U, pScene->GetCutoutCommandCapacity());
+    }
+
     // Read-only scene inputs, shared by cull and geometry.
     builder.ImportResource(MeshletVisibility::kPositions, pScene->GetPositionsBuffer());
+    if (pScene->GetNormalsBuffer() != nullptr)
+    {
+        builder.ImportResource(MeshletVisibility::kNormals, pScene->GetNormalsBuffer());
+    }
+    if (bCutout)
+    {
+        builder.ImportResource(MeshletVisibility::kUvs, pScene->GetUvsBuffer());
+        builder.ImportResource(MeshletVisibility::kAlphaMask, createInfo.pAlphaMask,
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
     builder.ImportResource(MeshletVisibility::kMeshletVertexIndices, pScene->GetMeshletVertexIndicesBuffer());
     builder.ImportResource(MeshletVisibility::kMeshletTriangles, pScene->GetMeshletTrianglesBuffer());
     builder.ImportResource(MeshletVisibility::kMeshletRecords, pScene->GetMeshletRecordsBuffer());
@@ -165,6 +223,31 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
                            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                            .memoryProperties = GraphMemoryUsage::GpuOnly});
+    if (bCutout)
+    {
+        builder.AddResource(
+            MeshletVisibility::kCutoutDrawCommands,
+            BufferResourceDesc{.count = cutoutCapacity,
+                               .stride = sizeof(VkDrawMeshTasksIndirectCommandEXT),
+                               .usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                               .memoryProperties = GraphMemoryUsage::GpuOnly});
+        builder.AddResource(
+            MeshletVisibility::kCutoutDrawCount,
+            BufferResourceDesc{.count = 1,
+                               .stride = sizeof(uint32_t),
+                               .usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                        VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                               .memoryProperties = GraphMemoryUsage::GpuOnly});
+        builder.AddResource(
+            MeshletVisibility::kCutoutDrawData,
+            BufferResourceDesc{.count = cutoutCapacity,
+                               .stride = sizeof(MeshletCutoutDrawData),
+                               .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                               .memoryProperties = GraphMemoryUsage::GpuOnly});
+    }
 
     builder.AddResource(MeshletVisibility::kVisibilityMeshlet,
                         ImageResourceDesc{.format = VK_FORMAT_R32_UINT,
@@ -197,50 +280,55 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
         outCameraPosition = cameraPosition;
     };
 
+    // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Dynamic-stream upload (#49)
+    // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
+    // A COPY node lands this frame's queued ranges in the scene buffers. The graph orders it before the
+    // cull (records) and before both geometry nodes (positions, normals) through the dependencies below,
+    // and barriers the transfer writes against the shader reads.
+    const std::vector<MeshletScene::DynamicStreamView> dynamicStreams = pScene->GetDynamicStreams();
+    if (!dynamicStreams.empty())
+    {
+        std::vector<ResourceUse> uses;
+        for (const MeshletScene::DynamicStreamView& stream : dynamicStreams)
+        {
+            builder.ImportResource(stream.stagingName, stream.pStaging);
+            uses.push_back(BufferUse(stream.stagingName, ResourceIOType::READ, ResourceUsage::TRANSFER_SOURCE));
+            uses.push_back(BufferUse(stream.deviceName, ResourceIOType::TRANSFER_WRITE, ResourceUsage::TRANSFER_DEST));
+        }
+        builder.AddNode(RenderGraphNodeCreateInfo{
+            .nodeName = MeshletVisibility::kUploadNode,
+            .queueType = QueueType::COPY,
+            .resourceUses = std::move(uses),
+            .execute = [pScene](RenderGraphNodeContext& context) { pScene->RecordUploads(context.commandBuffer); }});
+        // The normals stream has no reader in this pass yet (a consumer resolve binds it); declare a
+        // TRANSFER write only, which the graph accepts for an imported buffer.
+    }
+
     RenderGraphNodeCreateInfo cull{};
     cull.nodeName = MeshletVisibility::kCullNode;
     cull.queueType = QueueType::COMPUTE;
     cull.resourceUses = {
-        {.handle = ResourceHandle(MeshletVisibility::kCandidates),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kInstances),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kMeshletRecords),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kDrawCommands),
-         .io = ResourceIOType::WRITE,
-         .usage = ResourceUsage::DRAW_COMMAND_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kDrawCount),
-         .io = ResourceIOType::READ_WRITE,
-         .usage = ResourceUsage::DRAW_COMMAND_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kDrawData),
-         .io = ResourceIOType::WRITE,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
+        BufferUse(MeshletVisibility::kCandidates, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kInstances, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kMeshletRecords, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kDrawCommands, ResourceIOType::WRITE, ResourceUsage::DRAW_COMMAND_BUFFER),
+        BufferUse(MeshletVisibility::kDrawCount, ResourceIOType::READ_WRITE, ResourceUsage::DRAW_COMMAND_BUFFER),
+        BufferUse(MeshletVisibility::kDrawData, ResourceIOType::WRITE, ResourceUsage::STORAGE_BUFFER),
     };
-    cull.shaderNames = {"meshletCull.comp.heap"};
-    cull.execute = [currentCamera, candidateCount, commandCapacity](RenderGraphNodeContext& context)
+    if (bCutout)
     {
-        const auto* pCount = context.GetResource<IGraphBuffer>(MeshletVisibility::kDrawCount);
-        if (pCount == nullptr) Fail("the draw-count resource does not resolve as a buffer");
-        vkCmdFillBuffer(context.commandBuffer, pCount->buffer(), 0, sizeof(uint32_t), 0);
-        VkMemoryBarrier2 fillBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-        fillBarrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-        fillBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        fillBarrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        fillBarrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
-        VkDependencyInfo fillDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        fillDependency.memoryBarrierCount = 1;
-        fillDependency.pMemoryBarriers = &fillBarrier;
-        vkCmdPipelineBarrier2(context.commandBuffer, &fillDependency);
+        cull.resourceUses.push_back(BufferUse(MeshletVisibility::kCutoutDrawCommands, ResourceIOType::WRITE,
+                                              ResourceUsage::DRAW_COMMAND_BUFFER));
+        cull.resourceUses.push_back(BufferUse(MeshletVisibility::kCutoutDrawCount, ResourceIOType::READ_WRITE,
+                                              ResourceUsage::DRAW_COMMAND_BUFFER));
+        cull.resourceUses.push_back(
+            BufferUse(MeshletVisibility::kCutoutDrawData, ResourceIOType::WRITE, ResourceUsage::STORAGE_BUFFER));
+    }
+    cull.shaderNames = {"meshletCull.comp.heap"};
+    cull.execute = [currentCamera, candidateCount, commandCapacity, cutoutCapacity](RenderGraphNodeContext& context)
+    {
+        FillDrawCount(context, MeshletVisibility::kDrawCount);
+        if (cutoutCapacity > 0) FillDrawCount(context, MeshletVisibility::kCutoutDrawCount);
 
         glm::mat4 viewProj{};
         glm::vec3 cameraPosition{};
@@ -264,6 +352,17 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
             GPU_UINT2(RequiredHeapIndex(context, MeshletVisibility::kDrawData, ResourceUsage::STORAGE_BUFFER), 0);
         push.candidateCount = candidateCount;
         push.maxCommands = commandCapacity;
+        if (cutoutCapacity > 0)
+        {
+            push.cutoutCommands = GPU_UINT2(
+                RequiredHeapIndex(context, MeshletVisibility::kCutoutDrawCommands, ResourceUsage::DRAW_COMMAND_BUFFER),
+                0);
+            push.cutoutCount = GPU_UINT2(
+                RequiredHeapIndex(context, MeshletVisibility::kCutoutDrawCount, ResourceUsage::DRAW_COMMAND_BUFFER), 0);
+            push.cutoutDrawData = GPU_UINT2(
+                RequiredHeapIndex(context, MeshletVisibility::kCutoutDrawData, ResourceUsage::STORAGE_BUFFER), 0);
+        }
+        push.cutoutMaxCommands = cutoutCapacity;
         context.PushData(0, std::as_bytes(std::span{&push, 1}));
         if (candidateCount == 0) return;
 
@@ -276,50 +375,17 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
     mesh.nodeName = MeshletVisibility::kMeshNode;
     mesh.queueType = QueueType::GRAPHICS;
     mesh.resourceUses = {
-        {.handle = ResourceHandle(MeshletVisibility::kPositions),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kMeshletVertexIndices),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kMeshletTriangles),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kMeshletRecords),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kInstances),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kDrawData),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::STORAGE_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kDrawCommands),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::INDIRECT_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kDrawCount),
-         .io = ResourceIOType::READ,
-         .usage = ResourceUsage::INDIRECT_BUFFER,
-         .kind = ResourceKind::BUFFER},
-        {.handle = ResourceHandle(MeshletVisibility::kVisibilityMeshlet),
-         .io = ResourceIOType::WRITE,
-         .usage = ResourceUsage::COLOR_ATTACHMENT,
-         .kind = ResourceKind::IMAGE},
-        {.handle = ResourceHandle(MeshletVisibility::kVisibilityTriangle),
-         .io = ResourceIOType::WRITE,
-         .usage = ResourceUsage::COLOR_ATTACHMENT,
-         .kind = ResourceKind::IMAGE},
-        {.handle = ResourceHandle(MeshletVisibility::kVisibilityDepth),
-         .io = ResourceIOType::WRITE,
-         .usage = ResourceUsage::DEPTH_STENCIL_ATTACHMENT,
-         .kind = ResourceKind::IMAGE},
+        BufferUse(MeshletVisibility::kPositions, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kMeshletVertexIndices, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kMeshletTriangles, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kMeshletRecords, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kInstances, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kDrawData, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kDrawCommands, ResourceIOType::READ, ResourceUsage::INDIRECT_BUFFER),
+        BufferUse(MeshletVisibility::kDrawCount, ResourceIOType::READ, ResourceUsage::INDIRECT_BUFFER),
+        ImageUse(MeshletVisibility::kVisibilityMeshlet, ResourceIOType::WRITE, ResourceUsage::COLOR_ATTACHMENT),
+        ImageUse(MeshletVisibility::kVisibilityTriangle, ResourceIOType::WRITE, ResourceUsage::COLOR_ATTACHMENT),
+        ImageUse(MeshletVisibility::kVisibilityDepth, ResourceIOType::WRITE, ResourceUsage::DEPTH_STENCIL_ATTACHMENT),
     };
     mesh.shaderNames = {"meshletVisibility.mesh.heap", "meshletVisibility.frag"};
     mesh.psoDesc = {
@@ -384,5 +450,98 @@ void AddMeshletVisibilityPass(RenderGraph::RenderGraphBuilder& builder,
     builder.AddNode(cull);
     builder.AddNode(mesh);
     builder.AddDependency(MeshletVisibility::kCullNode, MeshletVisibility::kMeshNode);
+    if (!dynamicStreams.empty())
+    {
+        builder.AddDependency(MeshletVisibility::kUploadNode, MeshletVisibility::kCullNode);
+        builder.AddDependency(MeshletVisibility::kUploadNode, MeshletVisibility::kMeshNode);
+    }
+
+    if (!bCutout) return;
+
+    // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Cut-out node (#48)
+    // ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬
+    // Draws the AlphaMask stream after the opaque node into the same targets. The attachments are
+    // READ_WRITE here, which makes the graph LOAD what the opaque node wrote instead of clearing; a
+    // discarded fragment never reaches the depth test, so the stored candidate is the nearest
+    // alpha-passing fragment.
+    RenderGraphNodeCreateInfo cutout{};
+    cutout.nodeName = MeshletVisibility::kCutoutNode;
+    cutout.queueType = QueueType::GRAPHICS;
+    cutout.resourceUses = {
+        BufferUse(MeshletVisibility::kPositions, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kUvs, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kMeshletVertexIndices, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kMeshletTriangles, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kMeshletRecords, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kInstances, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kCutoutDrawData, ResourceIOType::READ, ResourceUsage::STORAGE_BUFFER),
+        BufferUse(MeshletVisibility::kCutoutDrawCommands, ResourceIOType::READ, ResourceUsage::INDIRECT_BUFFER),
+        BufferUse(MeshletVisibility::kCutoutDrawCount, ResourceIOType::READ, ResourceUsage::INDIRECT_BUFFER),
+        ImageUse(MeshletVisibility::kAlphaMask, ResourceIOType::READ, ResourceUsage::SAMPLED),
+        // WRITE, not READ_WRITE: blending is off, so a depth-tested cut-out draw only writes colour, and
+        // the graph LOADs anyway because the opaque node already wrote these attachments.
+        ImageUse(MeshletVisibility::kVisibilityMeshlet, ResourceIOType::WRITE, ResourceUsage::COLOR_ATTACHMENT),
+        ImageUse(MeshletVisibility::kVisibilityTriangle, ResourceIOType::WRITE, ResourceUsage::COLOR_ATTACHMENT),
+        // Depth is declared WRITE, not READ_WRITE: the graph has no READ_WRITE policy for a depth
+        // attachment, and it LOADs anyway because the opaque node already wrote this attachment in
+        // the same execution ("clear only a pure first write"). The depth test's reads of that
+        // content are covered by the mesh -> cut-out dependency at the same fragment-test stages;
+        // a READ_WRITE depth policy in Muyo would make the barrier's access mask say so explicitly.
+        ImageUse(MeshletVisibility::kVisibilityDepth, ResourceIOType::WRITE, ResourceUsage::DEPTH_STENCIL_ATTACHMENT),
+    };
+    cutout.shaderNames = {"meshletCutout.mesh.heap", "meshletCutout.frag.heap"};
+    cutout.psoDesc = {
+        // Tree cards are double-sided: no back-face culling here either.
+        .rasterState = {.cullMode = CullMode::NONE},
+        .depthStencilState = {.depthTestEnable = true,
+                              .depthWriteEnable = true,
+                              .depthCompare = CompareOp::GREATER,
+                              .stencilEnable = false},
+        .blendState = {.attachmentCount = 2,
+                       .attachments = {{{.blendEnable = false,
+                                         .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT},
+                                        {.blendEnable = false,
+                                         .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT}}}},
+    };
+    cutout.execute = [currentCamera, cutoutCapacity, samplerIndex = createInfo.alphaMaskSamplerIndex,
+                      cutoff = createInfo.alphaMaskCutoff](RenderGraphNodeContext& context)
+    {
+        glm::mat4 viewProj{};
+        glm::vec3 cameraPosition{};
+        currentCamera(viewProj, cameraPosition);
+        static_cast<void>(cameraPosition);
+
+        MeshletCutoutPush push{};
+        push.viewProj = viewProj;
+        push.cutoutDrawData =
+            GPU_UINT2(RequiredHeapIndex(context, MeshletVisibility::kCutoutDrawData, ResourceUsage::STORAGE_BUFFER), 0);
+        push.instances =
+            GPU_UINT2(RequiredHeapIndex(context, MeshletVisibility::kInstances, ResourceUsage::STORAGE_BUFFER), 0);
+        push.meshlets =
+            GPU_UINT2(RequiredHeapIndex(context, MeshletVisibility::kMeshletRecords, ResourceUsage::STORAGE_BUFFER), 0);
+        push.meshletVertexIndices = GPU_UINT2(
+            RequiredHeapIndex(context, MeshletVisibility::kMeshletVertexIndices, ResourceUsage::STORAGE_BUFFER), 0);
+        push.meshletTriangles = GPU_UINT2(
+            RequiredHeapIndex(context, MeshletVisibility::kMeshletTriangles, ResourceUsage::STORAGE_BUFFER), 0);
+        push.positions =
+            GPU_UINT2(RequiredHeapIndex(context, MeshletVisibility::kPositions, ResourceUsage::STORAGE_BUFFER), 0);
+        push.uvs = GPU_UINT2(RequiredHeapIndex(context, MeshletVisibility::kUvs, ResourceUsage::STORAGE_BUFFER), 0);
+        push.alphaMask =
+            GPU_UINT2(RequiredHeapIndex(context, MeshletVisibility::kAlphaMask, ResourceUsage::SAMPLED), 0);
+        push.alphaSampler = GPU_UINT2(samplerIndex, 0);
+        push.alphaCutoff = cutoff;
+        context.PushData(0, std::as_bytes(std::span{&push, 1}));
+
+        const auto* pCommands = context.GetResource<IGraphBuffer>(MeshletVisibility::kCutoutDrawCommands);
+        const auto* pCount = context.GetResource<IGraphBuffer>(MeshletVisibility::kCutoutDrawCount);
+        if (pCommands == nullptr || pCount == nullptr) Fail("the cut-out indirect buffers do not resolve as buffers");
+        VkExt::vkCmdDrawMeshTasksIndirectCountEXT(context.commandBuffer, pCommands->buffer(), 0, pCount->buffer(), 0,
+                                                  cutoutCapacity, sizeof(VkDrawMeshTasksIndirectCommandEXT));
+    };
+    builder.AddNode(cutout);
+    builder.AddDependency(MeshletVisibility::kCullNode, MeshletVisibility::kCutoutNode);
+    builder.AddDependency(MeshletVisibility::kMeshNode, MeshletVisibility::kCutoutNode);
 }
 }  // namespace Muyo
