@@ -427,9 +427,12 @@ template <class T>
 class StorageBuffer : public BufferResource
 {
 public:
-    StorageBuffer(const T* buffer, uint32_t nNumStructs, bool bAllowReadback = false)
+    /// @param bTransferSource Adds `VK_BUFFER_USAGE_TRANSFER_SRC_BIT` so a test or a consumer can copy
+    ///        the buffer back; the meshlet path's own nodes never need it.
+    StorageBuffer(const T* buffer, uint32_t nNumStructs, bool bAllowReadback = false, bool bTransferSource = false)
         : BufferResource(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                             (bTransferSource ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : 0),
                          bAllowReadback ? VMA_MEMORY_USAGE_CPU_TO_GPU : VMA_MEMORY_USAGE_GPU_ONLY)
 
     {

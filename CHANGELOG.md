@@ -10,6 +10,38 @@ when such a change lands, and the renderer's own changes.
 
 ### Added
 
+- **GPU-driven visibility: alpha-tested (cut-out) layers** (#48). `MeshletFlag::AlphaMask` meshlets are
+  no longer mis-occluded by the single stored candidate. `meshletCull` now also feeds a cut-out command
+  stream (`MeshletCutoutDrawData`, one command per 64-triangle slice of an AlphaMask meshlet) and
+  `MeshletVisibility` adds a second mesh+fragment node after the opaque one, into the same R32_UINT ID
+  targets and D32 depth (loaded, not cleared). Its Slang fragment stage samples the alpha mask at the
+  interpolated UV and `discard`s a texel below `alphaMaskCutoff` before the depth test writes, so the
+  nearest *alpha-passing* fragment is the one stored: a failed texel shows the opaque or cut-out geometry
+  behind it (cards over cards at any depth) instead of the clear colour. Because Slang 2026.17 does not
+  emit `PerPrimitiveEXT` on a fragment input, the cut-out mesh stage emits unshared vertices and carries
+  the triangle ID as a flat vertex attribute; `DoubleSided` cut-out meshlets still rasterise with
+  `CullMode::NONE`. `MeshletScene` uploads a UV stream only for scenes with AlphaMask candidates;
+  `MeshletVisibilityPassCreateInfo` takes the alpha mask image, sampler-heap index and cutoff, and the app
+  supplies an opaque 1×1 fallback mask so `--meshlet-package` scenes with cut-out geometry keep drawing
+  until a per-material mask exists. Tests: three stacked quads (opaque far/middle, checker `AlphaMask`
+  DoubleSided near) with pass/fail/behind/background census and resolved-image comparison; two cut-out
+  layers whose failing texels fall through to the farther cut-out and then the opaque quad; rear-camera
+  double-sided cut-out; and an AlphaMask-free static scene that declares no cut-out stream and matches
+  the reference pixel for pixel.
+- **GPU-driven visibility: per-frame dynamic vertex streams for skinned characters** (#49).
+  `MeshletScene::SetDynamicPositionRange` declares a vertex range whose positions may change every frame;
+  `UpdatePositions` (and `UpdateNormals` for the optional `float4` normals stream, enabled by
+  `MeshletSceneCreateInfo::bWithNormals`) writes the CPU copy and a host-visible staging mirror.
+  `MeshletVisibilityPass` adds a COPY node ahead of the cull that records `vkCmdCopyBuffer` for exactly
+  the changed ranges (`MeshletScene::GetLastUploadBytes`, coalesced per stream) into the persistent GPU
+  buffers — the scene's buffers are never recreated. `SetMeshletDynamic` marks a meshlet's bounds as
+  consumer-owned (cull keeps its sphere and skips the rest-pose normal cone);
+  `UpdateMeshletBounds` refreshes that sphere through the same upload path (the records stream), so a
+  meshlet whose rest-pose bounds are outside the frustum is drawn once animated in and culled again once
+  out. Tests: ±1 X moves and sub-range/disjoint updates against the CPU reference with the copy-size
+  guard; a rest-pose-outside quad animated in (conservative sphere and refreshed bounds, including the
+  animated-back-out cull); a static meshlet beside a dynamic one; the normals stream read back; and an
+  unchanged static-scene checksum/frame.
 - **`helloVulkan` meshlet visibility debug path** (#34, phase-1 app integration).
   `helloVulkan --meshlet-package FILE` (one package per scene file, in order) now renders the scene
   through `MeshletCull -> MeshletVisibility -> MeshletResolve -> UI -> Final` instead of
@@ -164,6 +196,14 @@ when such a change lands, and the renderer's own changes.
 
 ### Fixed
 
+- **Windows Debug crash: `ParseMeshPackage` wrote past `meshletTriangles`** (found while fixing the
+  Windows build; no issue number yet). `meshopt_decodeMeshlet` documents its triangle destination as
+  `align(triangleCount * 3, 4)` bytes and writes its tail in 32-bit units; the parser allocated exactly
+  `meshletTriangleCount * 3` bytes, so a stream whose byte count was not a multiple of four (five
+  1-triangle meshlets = 15 bytes) overran the vector by one byte. Linux CI never saw it; the MSVC debug
+  heap reported "HEAP CORRUPTION DETECTED" on `MeshPackage` destruction and aborted every
+  `[MeshletVisibility]` run that parsed such a package. The decode now runs with three bytes of slack
+  and trims back to the exact size, so the range checks still see the real byte count.
 - **Mixed opaque/transparent glTF meshes silently lost their opaque primitives** (#29). The importer
   marked a whole geometry node transparent when one primitive used a BLEND material, and the G-buffer
   pass only draws opaque nodes; Sponza Base's `master_material` would have disappeared. The draw lists

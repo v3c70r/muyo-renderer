@@ -502,7 +502,14 @@ MeshPackage ParseImpl(std::span<const std::uint8_t> bytes)
     std::memcpy(codecOffsets.data(), bytes.data() + codecSection.offset, codecSection.size);
 
     package.meshletVertexIndices.resize(static_cast<std::size_t>(header.meshletVertexCount));
-    package.meshletTriangles.resize(static_cast<std::size_t>(header.meshletTriangleCount) * 3);
+    // meshopt_decodeMeshlet writes its tail in 32-bit units: its contract is `align(triangle_count * 3, 4)`
+    // bytes of destination per meshlet, so the last meshlet may write up to 3 bytes past its own data.
+    // Reserve that slack for the decode loop and trim back to the exact size below, so the write stays
+    // inside the allocation and the range checks keep seeing the real byte count. Without it a stream
+    // whose byte count is not a multiple of four (five 1-triangle meshlets = 15 bytes) overran the
+    // vector by one byte; the MSVC debug heap reports that on free, glibc never did.
+    const std::size_t triangleBytes = static_cast<std::size_t>(header.meshletTriangleCount) * 3;
+    package.meshletTriangles.resize(triangleBytes + 3);
     for (std::size_t i = 0; i < package.meshlets.size(); ++i)
     {
         const MeshletRecord &meshlet = package.meshlets[i];
@@ -539,6 +546,7 @@ MeshPackage ParseImpl(std::span<const std::uint8_t> bytes)
             Fail(name + " decode failed");
         }
     }
+    package.meshletTriangles.resize(triangleBytes);
 
     if (header.triangleCount != package.indices.size() / 3)
     {

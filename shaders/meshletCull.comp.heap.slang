@@ -5,6 +5,12 @@
 // the camera frustum and backfacing cone, and compacts surviving meshlets into
 // VkDrawMeshTasksIndirectCommandEXT entries plus a parallel draw-data array. The mesh shader reads the
 // parallel record through SV_DrawIndex; the indirect command has no payload field of its own.
+//
+// Two streams (#48): opaque meshlets append one command each to the opaque stream; AlphaMask
+// (cut-out) meshlets append to the cut-out stream, one command per MESHLET_CUTOUT_MAX_TRIANGLES
+// slice of the meshlet, because the cut-out mesh shader emits unshared vertices. A dynamic meshlet
+// (#49, MESHLET_RECORD_FLAG_DYNAMIC) keeps its sphere but skips the normal-cone test: its bounds
+// come from the consumer and its rest-pose cone is stale.
 
 #include "shared/RenderGraph/Meshlets.h"
 
@@ -28,6 +34,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     const MeshletDrawData candidate = candidates[candidateIndex];
     const MeshletGpuRecord meshlet = meshlets[candidate.meshletIndex];
     const MeshletInstance instance = instances[candidate.instanceIndex];
+    const bool bDynamic = (meshlet.info.w & MESHLET_RECORD_FLAG_DYNAMIC) != 0u;
 
     // Bounding sphere: centre transformed as a point. The radius bound has to hold for every affine
     // transform the consumer can supply, not just rotations:
@@ -73,7 +80,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     // normal of a reflected triangle flips by sign(det M), while the plane-cone apex transforms as a point.
     const bool bSimilarity = bOrthogonal && length0 > 0.0 && abs(length0 - length1) <= kTransformTolerance * maxLength &&
                              abs(length0 - length2) <= kTransformTolerance * maxLength;
-    if (bVisible && (meshlet.info.z & MESHLET_FLAG_DOUBLE_SIDED) == 0 && bSimilarity)
+    if (bVisible && !bDynamic && (meshlet.info.z & MESHLET_FLAG_DOUBLE_SIDED) == 0 && bSimilarity)
     {
         const float3 localAxis = meshlet.coneAxis.xyz;
         float3 worldAxis = cross(column1, column2) * localAxis.x + cross(column2, column0) * localAxis.y +
@@ -94,6 +101,40 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 
     if (!bVisible) return;
+
+    if ((meshlet.info.z & MESHLET_FLAG_ALPHA_MASK) != 0u)
+    {
+        // Cut-out stream. The pass sizes it to one command per slice of every AlphaMask candidate,
+        // so the atomic count cannot exceed cutoutMaxCommands; the guard keeps a future
+        // decoupled capacity honest.
+        if (push.cutoutMaxCommands == 0u) return;
+        RWStructuredBuffer<MeshTaskCommand> cutoutCommands =
+            RWStructuredBuffer<MeshTaskCommand>.Handle(push.cutoutCommands);
+        RWStructuredBuffer<uint> cutoutCount = RWStructuredBuffer<uint>.Handle(push.cutoutCount);
+        RWStructuredBuffer<MeshletCutoutDrawData> cutoutDrawData =
+            RWStructuredBuffer<MeshletCutoutDrawData>.Handle(push.cutoutDrawData);
+
+        const uint sliceCount = (meshlet.range.w + MESHLET_CUTOUT_MAX_TRIANGLES - 1u) / MESHLET_CUTOUT_MAX_TRIANGLES;
+        uint slot = 0;
+        InterlockedAdd(cutoutCount[0], sliceCount, slot);
+        if (slot + sliceCount > push.cutoutMaxCommands) return;
+
+        MeshTaskCommand command;
+        command.groupCountX = 1;
+        command.groupCountY = 1;
+        command.groupCountZ = 1;
+        for (uint slice = 0; slice < sliceCount; ++slice)
+        {
+            MeshletCutoutDrawData data;
+            data.meshletIndex = candidate.meshletIndex;
+            data.instanceIndex = candidate.instanceIndex;
+            data.triangleBase = slice * MESHLET_CUTOUT_MAX_TRIANGLES;
+            data.materialIndex = candidate.materialIndex;
+            cutoutCommands[slot + slice] = command;
+            cutoutDrawData[slot + slice] = data;
+        }
+        return;
+    }
 
     uint slot = 0;
     InterlockedAdd(drawCount[0], 1, slot);

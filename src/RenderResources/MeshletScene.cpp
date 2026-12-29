@@ -1,10 +1,12 @@
 #include "MeshletScene.h"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
 
+#include "MeshletVisibilityPass.h"
 #include "VkMemoryAllocator.h"
 #include "VkRenderDevice.h"
 
@@ -23,6 +25,8 @@ static_assert(static_cast<uint32_t>(Assets::MeshFlag::AlphaBlend) == MESHLET_FLA
 }  // namespace
 
 MeshletScene::~MeshletScene() = default;
+
+MeshletScene::MeshletScene(const MeshletSceneCreateInfo& createInfo) : m_createInfo(createInfo) {}
 
 uint32_t MeshletScene::AddPackage(const Assets::MeshPackage& package)
 {
@@ -57,12 +61,19 @@ uint32_t MeshletScene::AddPackage(const Assets::MeshPackage& package)
     const uint32_t meshletBase = static_cast<uint32_t>(m_meshlets.size());
     const uint32_t meshBase = static_cast<uint32_t>(m_meshes.size());
 
-    // Build into local vectors first: a rejected package must leave the scene unchanged.
+    // Build into local vectors first: a rejected package must leave the scene unchanged. The normals
+    // and UV streams ride along with the positions (#48 cut-out alpha test, #49 smooth shading).
     std::vector<glm::vec4> positions;
     positions.reserve(package.vertices.size());
+    std::vector<glm::vec4> normals;
+    std::vector<glm::vec2> uvs;
+    normals.reserve(package.vertices.size());
+    uvs.reserve(package.vertices.size());
     for (const Assets::MeshPackageVertex& vertex : package.vertices)
     {
         positions.emplace_back(vertex.position[0], vertex.position[1], vertex.position[2], 1.0F);
+        normals.emplace_back(vertex.normal[0], vertex.normal[1], vertex.normal[2], 1.0F);
+        uvs.emplace_back(vertex.uv0[0], vertex.uv0[1]);
     }
 
     std::vector<uint32_t> meshletVertexIndices;
@@ -171,6 +182,8 @@ uint32_t MeshletScene::AddPackage(const Assets::MeshPackage& package)
     }
 
     m_positions.insert(m_positions.end(), positions.begin(), positions.end());
+    m_normals.insert(m_normals.end(), normals.begin(), normals.end());
+    m_uvs.insert(m_uvs.end(), uvs.begin(), uvs.end());
     m_meshletVertexIndices.insert(m_meshletVertexIndices.end(), meshletVertexIndices.begin(),
                                   meshletVertexIndices.end());
     m_meshletTriangles.insert(m_meshletTriangles.end(), meshletTriangles.begin(), meshletTriangles.end());
@@ -225,6 +238,47 @@ void MeshletScene::AddPackageInstances(uint32_t packageIndex, const glm::mat4& w
     }
 }
 
+void MeshletScene::SetDynamicPositionRange(uint32_t vertexOffset, uint32_t vertexCount)
+{
+    if (m_bUploaded) Fail("cannot declare a dynamic position range after Upload");
+    if (vertexCount == 0) Fail("a dynamic position range needs at least one vertex");
+    if (m_dynamicVertexCount == 0)
+    {
+        m_dynamicVertexBase = vertexOffset;
+        m_dynamicVertexCount = vertexCount;
+        return;
+    }
+    // The hull of every call: one staging buffer covers the whole declared range.
+    const uint32_t end = std::max(m_dynamicVertexBase + m_dynamicVertexCount, vertexOffset + vertexCount);
+    m_dynamicVertexBase = std::min(m_dynamicVertexBase, vertexOffset);
+    m_dynamicVertexCount = end - m_dynamicVertexBase;
+}
+
+void MeshletScene::SetMeshletDynamic(uint32_t meshletIndex, const std::optional<glm::vec4>& sphere)
+{
+    if (m_bUploaded) Fail("cannot mark a meshlet dynamic after Upload");
+    if (meshletIndex >= m_meshlets.size())
+    {
+        Fail("meshlet index " + std::to_string(meshletIndex) + " is out of range");
+    }
+    m_meshlets[meshletIndex].info.w |= MESHLET_RECORD_FLAG_DYNAMIC;
+    if (sphere.has_value()) m_meshlets[meshletIndex].sphere = *sphere;
+    m_bAnyDynamicMeshlet = true;
+}
+
+void MeshletScene::CreateStaging(DynamicStream& stream, uint32_t baseElement, uint32_t elementCount, size_t elementSize,
+                                 const char* stagingName, const char* debugName)
+{
+    stream.stagingName = stagingName;
+    stream.debugName = debugName;
+    stream.elementSize = elementSize;
+    stream.baseElement = baseElement;
+    stream.elementCount = elementCount;
+    stream.pStaging = std::make_unique<BufferResource>(VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU,
+                                                       static_cast<size_t>(elementCount) * elementSize);
+    stream.pStaging->SetDebugName(debugName);
+}
+
 void MeshletScene::Upload()
 {
     if (m_bUploaded) Fail("Upload called more than once; the scene's buffers are already uploaded");
@@ -245,6 +299,13 @@ void MeshletScene::Upload()
     m_pMeshletRecords =
         std::make_unique<StorageBuffer<MeshletGpuRecord>>(m_meshlets.data(), static_cast<uint32_t>(m_meshlets.size()));
     m_pMeshletRecords->SetDebugName("Meshlet records");
+    if (m_createInfo.bWithNormals)
+    {
+        m_pNormals =
+            std::make_unique<StorageBuffer<glm::vec4>>(m_normals.data(), static_cast<uint32_t>(m_normals.size()),
+                                                       /*bAllowReadback=*/false, /*bTransferSource=*/true);
+        m_pNormals->SetDebugName("Meshlet normals");
+    }
 
     // Empty lists still need a valid imported buffer; the pass skips the draw when the candidate count is 0.
     static const MeshletInstance kDummyInstance{glm::mat4(1.0F)};
@@ -257,6 +318,174 @@ void MeshletScene::Upload()
     const uint32_t candidateCount = m_candidates.empty() ? 1u : static_cast<uint32_t>(m_candidates.size());
     m_pCandidates = std::make_unique<StorageBuffer<MeshletDrawData>>(pCandidateData, candidateCount);
     m_pCandidates->SetDebugName("Meshlet candidates");
+
+    // Cut-out accounting for the pass (#48): AlphaMask candidates go to the cut-out stream, one
+    // command per MESHLET_CUTOUT_MAX_TRIANGLES slice of each.
+    m_bHasAlphaMask = false;
+    m_cutoutCommandCapacity = 0;
+    for (const MeshletDrawData& candidate : m_candidates)
+    {
+        const MeshletGpuRecord& meshlet = m_meshlets[candidate.meshletIndex];
+        if ((meshlet.info.z & MESHLET_FLAG_ALPHA_MASK) == 0) continue;
+        m_bHasAlphaMask = true;
+        m_cutoutCommandCapacity += (meshlet.range.w + MESHLET_CUTOUT_MAX_TRIANGLES - 1) / MESHLET_CUTOUT_MAX_TRIANGLES;
+    }
+    if (m_bHasAlphaMask)
+    {
+        m_pUvs = std::make_unique<StorageBuffer<glm::vec2>>(m_uvs.data(), static_cast<uint32_t>(m_uvs.size()));
+        m_pUvs->SetDebugName("Meshlet uvs");
+    }
+
+    // Dynamic streams (#49): a host-visible staging mirror per updatable stream. Positions and
+    // normals share the declared vertex range; the meshlet records mirror the whole record buffer.
+    m_positionsStream.pDevice = m_pPositions.get();
+    m_normalsStream.pDevice = m_pNormals.get();
+    m_recordsStream.pDevice = m_pMeshletRecords.get();
+    m_positionsStream.deviceName = MeshletVisibility::kPositions;
+    m_normalsStream.deviceName = MeshletVisibility::kNormals;
+    m_recordsStream.deviceName = MeshletVisibility::kMeshletRecords;
+    if (m_dynamicVertexCount > 0)
+    {
+        if (m_dynamicVertexBase + m_dynamicVertexCount > m_positions.size())
+        {
+            Fail("the dynamic position range extends past the vertex count");
+        }
+        CreateStaging(m_positionsStream, m_dynamicVertexBase, m_dynamicVertexCount, sizeof(glm::vec4),
+                      "MeshletPositionsStaging", "Meshlet positions staging");
+        if (m_pNormals)
+        {
+            CreateStaging(m_normalsStream, m_dynamicVertexBase, m_dynamicVertexCount, sizeof(glm::vec4),
+                          "MeshletNormalsStaging", "Meshlet normals staging");
+        }
+    }
+    if (m_bAnyDynamicMeshlet)
+    {
+        CreateStaging(m_recordsStream, 0, static_cast<uint32_t>(m_meshlets.size()), sizeof(MeshletGpuRecord),
+                      "MeshletRecordsStaging", "Meshlet records staging");
+    }
     m_bUploaded = true;
+}
+
+void MeshletScene::QueueRange(DynamicStream& stream, size_t deviceOffset, size_t size, const void* pData)
+{
+    // Land in the staging mirror now; the pass's COPY node moves the queued range this frame.
+    const size_t stagingOffset = deviceOffset - static_cast<size_t>(stream.baseElement) * stream.elementSize;
+    void* pMapped = stream.pStaging->Map();
+    std::memcpy(static_cast<uint8_t*>(pMapped) + stagingOffset, pData, size);
+    stream.pStaging->Unmap();
+
+    // Coalesce with overlapping or adjacent queued ranges so one vkCmdCopyBuffer region covers them.
+    std::vector<VkBufferCopy>& pending = stream.pending;
+    size_t begin = deviceOffset;
+    size_t end = deviceOffset + size;
+    size_t first = 0;
+    while (first < pending.size() && pending[first].dstOffset + pending[first].size < begin) ++first;
+    size_t last = first;
+    while (last < pending.size() && pending[last].dstOffset <= end)
+    {
+        end = std::max(end, pending[last].dstOffset + pending[last].size);
+        ++last;
+    }
+    pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(first),
+                  pending.begin() + static_cast<std::ptrdiff_t>(last));
+    VkBufferCopy region{};
+    region.srcOffset = begin - static_cast<size_t>(stream.baseElement) * stream.elementSize;
+    region.dstOffset = begin;
+    region.size = end - begin;
+    pending.insert(pending.begin() + static_cast<std::ptrdiff_t>(first), region);
+}
+
+void MeshletScene::UpdatePositions(uint32_t vertexOffset, uint32_t count, const glm::vec4* positions)
+{
+    if (!m_bUploaded || m_positionsStream.pStaging == nullptr)
+    {
+        Fail("UpdatePositions needs Upload and a declared dynamic position range");
+    }
+    if (count == 0 || positions == nullptr) Fail("UpdatePositions needs a non-empty range");
+    if (vertexOffset < m_dynamicVertexBase ||
+        static_cast<uint64_t>(vertexOffset) + count > static_cast<uint64_t>(m_dynamicVertexBase) + m_dynamicVertexCount)
+    {
+        Fail("UpdatePositions range [" + std::to_string(vertexOffset) + ", " + std::to_string(vertexOffset + count) +
+             ") is outside the declared dynamic range");
+    }
+    std::memcpy(m_positions.data() + vertexOffset, positions, static_cast<size_t>(count) * sizeof(glm::vec4));
+    QueueRange(m_positionsStream, static_cast<size_t>(vertexOffset) * sizeof(glm::vec4),
+               static_cast<size_t>(count) * sizeof(glm::vec4), positions);
+}
+
+void MeshletScene::UpdateNormals(uint32_t vertexOffset, uint32_t count, const glm::vec4* normals)
+{
+    if (!m_bUploaded || m_normalsStream.pStaging == nullptr)
+    {
+        Fail("UpdateNormals needs Upload, the normals stream and a declared dynamic position range");
+    }
+    if (count == 0 || normals == nullptr) Fail("UpdateNormals needs a non-empty range");
+    if (vertexOffset < m_dynamicVertexBase ||
+        static_cast<uint64_t>(vertexOffset) + count > static_cast<uint64_t>(m_dynamicVertexBase) + m_dynamicVertexCount)
+    {
+        Fail("UpdateNormals range is outside the declared dynamic range");
+    }
+    std::memcpy(m_normals.data() + vertexOffset, normals, static_cast<size_t>(count) * sizeof(glm::vec4));
+    QueueRange(m_normalsStream, static_cast<size_t>(vertexOffset) * sizeof(glm::vec4),
+               static_cast<size_t>(count) * sizeof(glm::vec4), normals);
+}
+
+void MeshletScene::UpdateMeshletBounds(uint32_t meshletIndex, const glm::vec4& sphere)
+{
+    if (!m_bUploaded || m_recordsStream.pStaging == nullptr)
+    {
+        Fail("UpdateMeshletBounds needs Upload and a dynamic meshlet (SetMeshletDynamic before Upload)");
+    }
+    if (meshletIndex >= m_meshlets.size()) Fail("meshlet index is out of range");
+    MeshletGpuRecord& meshlet = m_meshlets[meshletIndex];
+    if ((meshlet.info.w & MESHLET_RECORD_FLAG_DYNAMIC) == 0)
+    {
+        Fail("meshlet " + std::to_string(meshletIndex) + " was not marked dynamic");
+    }
+    meshlet.sphere = sphere;
+    QueueRange(m_recordsStream, static_cast<size_t>(meshletIndex) * sizeof(MeshletGpuRecord), sizeof(MeshletGpuRecord),
+               &meshlet);
+}
+
+bool MeshletScene::HasDynamicStreams() const
+{
+    return m_positionsStream.pStaging != nullptr || m_normalsStream.pStaging != nullptr ||
+           m_recordsStream.pStaging != nullptr;
+}
+
+std::vector<MeshletScene::DynamicStreamView> MeshletScene::GetDynamicStreams() const
+{
+    std::vector<DynamicStreamView> streams;
+    for (const DynamicStream* pStream : {&m_positionsStream, &m_normalsStream, &m_recordsStream})
+    {
+        if (pStream->pStaging == nullptr) continue;
+        streams.push_back(
+            DynamicStreamView{pStream->stagingName, pStream->deviceName, pStream->pDevice, pStream->pStaging.get()});
+    }
+    return streams;
+}
+
+size_t MeshletScene::GetPendingUploadBytes() const
+{
+    size_t bytes = 0;
+    for (const DynamicStream* pStream : {&m_positionsStream, &m_normalsStream, &m_recordsStream})
+    {
+        for (const VkBufferCopy& region : pStream->pending) bytes += region.size;
+    }
+    return bytes;
+}
+
+void MeshletScene::RecordUploads(VkCommandBuffer commandBuffer)
+{
+    size_t bytes = 0;
+    for (DynamicStream* pStream : {&m_positionsStream, &m_normalsStream, &m_recordsStream})
+    {
+        if (pStream->pStaging == nullptr || pStream->pending.empty()) continue;
+        vkCmdCopyBuffer(commandBuffer, pStream->pStaging->buffer(), pStream->pDevice->buffer(),
+                        static_cast<uint32_t>(pStream->pending.size()), pStream->pending.data());
+        for (const VkBufferCopy& region : pStream->pending) bytes += region.size;
+        pStream->pending.clear();
+    }
+    m_lastUploadBytes = bytes;
 }
 }  // namespace Muyo

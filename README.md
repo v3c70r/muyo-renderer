@@ -64,9 +64,14 @@ cmake --build build --target muyo_assetc
 
 `helloVulkan` consumes packages through the meshlet visibility debug path when `--meshlet-package` is
 given (one package per scene file, in the same order). The debug resolve visualises meshlet, instance
-and triangle ids shaded by reversed-Z depth; it does not yet do material lighting, alpha masking or
-transparency. Packages are checked against the imported glTF's source hash, so a package paired with the
-wrong scene file is rejected rather than drawn at that file's transforms.
+and triangle ids shaded by reversed-Z depth; it does not yet do material lighting or alpha blending.
+`AlphaMask` meshlets are cut-out layers: the visibility pass alpha-tests them in a second mesh+fragment
+node (texture mask + cutoff, `discard` before the depth test) so failing texels fall through to the
+geometry behind them — one mask per scene today, with a 1×1 opaque fallback in the app until materials
+carry per-meshlet masks. The scene can also declare a dynamic position range and dynamic meshlets
+(`UpdatePositions` / `UpdateNormals` / `UpdateMeshletBounds`), which the pass uploads with a COPY node
+before the cull each frame. Packages are checked against the imported glTF's source hash, so a package
+paired with the wrong scene file is rejected rather than drawn at that file's transforms.
 
 ```sh
 ./build/muyo_assetc assets/triangle/scene.gltf -o /tmp/triangle.muyomesh
@@ -97,7 +102,10 @@ device address (Muyo M5), so they run on implementations whose acceleration-stru
 The suite's `[MeshletVisibility]` cases exercise the GPU-driven meshlet path: `.muyomesh` package upload,
 GPU frustum/cone culling, indirect mesh-shader rasterisation, a CPU reference for culling, IDs and
 reversed-Z depth, the glTF-node to package join (source ids, source hash, world matrices, multi-primitive,
-transparent omission and error cases) and the per-execution camera provider with the debug resolve. Most
+transparent omission and error cases), the per-execution camera provider with the debug resolve, alpha-tested
+cut-out layering against an alpha-aware CPU reference (one and two layers, double-sided, no-cut-out
+regression) and the per-frame dynamic streams (position/normals updates, dynamic meshlet bounds, copy-size
+guard, static no-regression). Most
 use a separate fixture that requests `VK_EXT_mesh_shader` and skip on a device without that tier; the
 camera-conversion helper case needs no device and the loader cases use the default device fixture.
 `helloVulkan` uses the same pass chain with `--meshlet-package`; its default (no package arguments)
