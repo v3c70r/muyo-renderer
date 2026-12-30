@@ -148,18 +148,18 @@ endif()
 find_package(Vulkan REQUIRED)
 
 ## tinyobjloader
-include_directories(${MUYO_RENDERER_ROOT}/thirdparty/tinyobjloader)
-add_library(tinyobj ${MUYO_RENDERER_ROOT}/thirdparty/tinyobjloader/tiny_obj_loader.cc)
+include_directories(${MUYO_RENDERER_ROOT}/thirdparty/tinyobjloader/src)
+add_library(tinyobj
+    ${MUYO_RENDERER_ROOT}/thirdparty/tinyobjloader/src/tiny_obj_c.c
+    ${MUYO_RENDERER_ROOT}/thirdparty/tinyobjloader/src/tobj_tess.c)
+target_compile_features(tinyobj PRIVATE c_std_11)
+target_compile_definitions(tinyobj PRIVATE TOBJ_ENABLE_FILE_IO)
 
 ## tinygltf
-# Pinned to the last v2 release: upstream's `release` branch is now v3, which renames the whole API
-# (tiny_gltf_v3.c/h) and would break SceneImporter. The v3 migration is filed separately.
-#
-# No `tinygltf` library target: upstream's `tiny_gltf.cc` also defines STB_IMAGE_IMPLEMENTATION, which
-# instantiates a second stb_image and collides with the single implementation in
-# `src/ThirdParty/stb_image_impl.cpp`. The implementation TU lives in
-# `src/ThirdParty/tinygltf_impl.cpp`; both are compiled into `muyo_gltf_support` below, the one
-# implementation shared by the renderer and the offline asset compiler.
+# Mainline is the C API in tiny_gltf_v3.{c,h}; the legacy C++ implementation lives under attic/ and
+# is not built. The C implementation is its own C11 translation unit. TINYGLTF3_ENABLE_FS installs
+# the default filesystem callbacks for tg3_parse_file and external buffers; images are never decoded
+# here because the renderer loads texture pixels itself.
 include_directories(${MUYO_RENDERER_ROOT}/thirdparty/tinygltf)
 
 ## stb (nothings/stb submodule). Only stb_image is used; its single implementation TU is
@@ -168,8 +168,10 @@ include_directories(${MUYO_RENDERER_ROOT}/thirdparty/stb)
 
 ## The one tinygltf/stb implementation, shared by the renderer and the offline asset compiler.
 add_library(muyo_gltf_support STATIC
-    src/ThirdParty/tinygltf_impl.cpp
+    ${MUYO_RENDERER_ROOT}/thirdparty/tinygltf/tiny_gltf_v3.c
     src/ThirdParty/stb_image_impl.cpp)
+target_compile_features(muyo_gltf_support PRIVATE c_std_11 cxx_std_20)
+target_compile_definitions(muyo_gltf_support PRIVATE TINYGLTF3_ENABLE_FS)
 target_include_directories(muyo_gltf_support SYSTEM PRIVATE
     ${MUYO_RENDERER_ROOT}/thirdparty/tinygltf
     ${MUYO_RENDERER_ROOT}/thirdparty/stb)
@@ -218,7 +220,7 @@ target_include_directories(muyo_renderer
         ${IMGUI_INCLUDE_DIRS}
         ${IMGUIZMO_INCLUDE_DIRS}
         ${IMNODES_INCLUDE_DIRS}
-        ${MUYO_RENDERER_ROOT}/thirdparty/tinyobjloader
+        ${MUYO_RENDERER_ROOT}/thirdparty/tinyobjloader/src
         ${MUYO_RENDERER_ROOT}/thirdparty/tinygltf
         ${MUYO_RENDERER_ROOT}/thirdparty/stb
         ${MUYO_RENDERER_ROOT}/thirdparty/meshoptimizer/src

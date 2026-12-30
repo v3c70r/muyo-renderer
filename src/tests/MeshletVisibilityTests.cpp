@@ -468,6 +468,8 @@ std::vector<uint32_t> ReadR32Image(const IGraphImage* pImage, uint32_t width, ui
             region.imageExtent = {width, height, 1};
             vkCmdCopyImageToBuffer(commandBuffer, pImage->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    readback.buffer(), 1, &region);
+            RestoreImageLayoutAfterReadback(commandBuffer, pImage->getImage(), VK_IMAGE_ASPECT_COLOR_BIT,
+                                            currentLayout);
         });
     std::vector<uint32_t> result(static_cast<size_t>(width) * height);
     std::memcpy(result.data(), readback.Map(), bytes);
@@ -503,6 +505,8 @@ std::vector<float> ReadDepthImage(const IGraphImage* pImage, uint32_t width, uin
             region.imageExtent = {width, height, 1};
             vkCmdCopyImageToBuffer(commandBuffer, pImage->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    readback.buffer(), 1, &region);
+            RestoreImageLayoutAfterReadback(commandBuffer, pImage->getImage(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                                            currentLayout);
         });
     std::vector<float> result(static_cast<size_t>(width) * height);
     std::memcpy(result.data(), readback.Map(), bytes);
@@ -991,6 +995,8 @@ std::vector<glm::vec4> ReadRgba16fImage(const IGraphImage* pImage, uint32_t widt
             region.imageExtent = {width, height, 1};
             vkCmdCopyImageToBuffer(commandBuffer, pImage->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    readback.buffer(), 1, &region);
+            RestoreImageLayoutAfterReadback(commandBuffer, pImage->getImage(), VK_IMAGE_ASPECT_COLOR_BIT,
+                                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         });
     std::vector<HalfPixel> packed(static_cast<size_t>(width) * height);
     std::memcpy(packed.data(), readback.Map(), bytes);

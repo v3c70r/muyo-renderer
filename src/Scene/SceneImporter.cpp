@@ -1,15 +1,17 @@
 #include "SceneImporter.h"
 
-#include <tiny_gltf.h>
+#include <tiny_gltf_v3.h>
 
 #include <cassert>
 #include <fstream>
 #include <functional>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <limits>
 #include <memory>
 #include <sstream>  // std::stringstream
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "AssetHash.h"
@@ -19,6 +21,7 @@
 #include "MeshResourceManager.h"
 #include "RenderResourceManager.h"
 #include "SceneImporter.h"
+#include "TinygltfV3Compat.h"
 
 namespace Muyo
 {
@@ -42,23 +45,26 @@ void RequireGltf(bool condition, const std::filesystem::path &sceneFile, const s
 
 /// Validate the layout this importer requires for one vertex attribute: the component type, the stride
 /// it hard-codes, and that the buffer covers the accessor's range. All four are asset data.
-void RequireGltfAccessor(const tinygltf::Accessor &accessor, const tinygltf::BufferView &bufferView,
-                         const tinygltf::Buffer &buffer, const char *attribute, const char *typeName, int expectedType,
-                         size_t byteStride, const std::filesystem::path &sceneFile)
+void RequireGltfAccessor(const tg3_accessor &accessor, const tg3_buffer_view &bufferView, const tg3_buffer &buffer,
+                         const char *attribute, const char *typeName, int expectedType, size_t byteStride,
+                         const std::filesystem::path &sceneFile)
 {
     RequireGltf(accessor.type == expectedType, sceneFile, std::string(attribute) + " accessor type is not " + typeName);
-    RequireGltf(accessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT, sceneFile,
+    RequireGltf(accessor.component_type == TG3_COMPONENT_TYPE_FLOAT, sceneFile,
                 std::string(attribute) + " accessor component type is not FLOAT");
-    RequireGltf(bufferView.byteStride == byteStride || bufferView.byteStride == 0, sceneFile,
+    RequireGltf(bufferView.byte_stride == byteStride || bufferView.byte_stride == 0, sceneFile,
                 std::string(attribute) + " bufferView stride is not " + std::to_string(byteStride));
-    RequireGltf(buffer.data.size() >= bufferView.byteOffset + accessor.byteOffset + byteStride * accessor.count,
-                sceneFile, std::string(attribute) + " buffer is shorter than the accessor range");
+    const std::uint64_t start = bufferView.byte_offset + accessor.byte_offset;
+    const bool overflows = start < bufferView.byte_offset ||
+                           accessor.count > (std::numeric_limits<std::uint64_t>::max() - start) / byteStride;
+    RequireGltf(!overflows && buffer.data.count >= start + accessor.count * byteStride, sceneFile,
+                std::string(attribute) + " buffer is shorter than the accessor range");
 }
 
 /// Mirrors the offline compiler's `SourceHash`: FNV-1a 64 over the source file bytes followed by every
 /// loaded glTF buffer. Packages carry this in their header; the scene/package join compares it so passing
 /// a package compiled from a different file fails instead of silently drawing that file's geometry.
-std::uint64_t ComputeSourceHash(const std::filesystem::path &sceneFile, const tinygltf::Model &model)
+std::uint64_t ComputeSourceHash(const std::filesystem::path &sceneFile, const tg3_model &model)
 {
     std::ifstream input(sceneFile, std::ios::binary | std::ios::ate);
     if (!input)
@@ -83,14 +89,51 @@ std::uint64_t ComputeSourceHash(const std::filesystem::path &sceneFile, const ti
 
     std::uint64_t hash =
         Assets::Detail::HashBytes(Assets::Detail::kFnv1aOffset, sourceBytes.data(), sourceBytes.size());
-    for (const tinygltf::Buffer &buffer : model.buffers)
+    for (std::uint32_t i = 0; i < model.buffers_count; ++i)
     {
-        if (!buffer.data.empty())
+        const tg3_buffer &buffer = model.buffers[i];
+        if (buffer.data.count != 0 && buffer.data.data != nullptr)
         {
-            hash = Assets::Detail::HashBytes(hash, buffer.data.data(), buffer.data.size());
+            hash = Assets::Detail::HashBytes(hash, buffer.data.data, static_cast<std::size_t>(buffer.data.count));
         }
     }
     return hash;
+}
+
+tg3_material MakeDefaultMaterial()
+{
+    tg3_material material{};
+    static constexpr char kName[] = "default material";
+    material.name = {kName, static_cast<std::uint32_t>(sizeof(kName) - 1)};
+    static constexpr char kAlphaMode[] = "OPAQUE";
+    material.alpha_mode = {kAlphaMode, static_cast<std::uint32_t>(sizeof(kAlphaMode) - 1)};
+    material.pbr_metallic_roughness.base_color_factor[0] = 1.0;
+    material.pbr_metallic_roughness.base_color_factor[1] = 1.0;
+    material.pbr_metallic_roughness.base_color_factor[2] = 1.0;
+    material.pbr_metallic_roughness.base_color_factor[3] = 1.0;
+    material.pbr_metallic_roughness.metallic_factor = 1.0;
+    material.pbr_metallic_roughness.roughness_factor = 1.0;
+    material.pbr_metallic_roughness.base_color_texture.index = -1;
+    material.pbr_metallic_roughness.metallic_roughness_texture.index = -1;
+    material.normal_texture.index = -1;
+    material.normal_texture.scale = 1.0;
+    material.occlusion_texture.index = -1;
+    material.occlusion_texture.strength = 1.0;
+    material.emissive_texture.index = -1;
+    return material;
+}
+
+std::pair<std::string, std::string> ResolveTexture(const tg3_model &model, int textureIndex,
+                                                   const std::filesystem::path &sceneDir,
+                                                   const std::filesystem::path &sceneFile, const char *label)
+{
+    RequireGltf(textureIndex >= 0 && static_cast<std::uint32_t>(textureIndex) < model.textures_count, sceneFile,
+                std::string(label) + " texture index is outside the model");
+    const tg3_texture &texture = model.textures[textureIndex];
+    RequireGltf(texture.source >= 0 && static_cast<std::uint32_t>(texture.source) < model.images_count, sceneFile,
+                std::string(label) + " texture has no valid image source");
+    const std::string uri = Detail::Tg3String(model.images[texture.source].uri);
+    return {(sceneDir / uri).string(), uri};
 }
 }  // namespace
 
@@ -102,73 +145,85 @@ std::vector<Scene> GLTFImporter::ImportScene(const std::string &sSceneFile, std:
     m_nSourceHash = 0;
     if (std::filesystem::exists(sSceneFile))
     {
-        tinygltf::TinyGLTF loader;
-        tinygltf::Model model;
-        std::string err, warn;
-        bool ret = loader.LoadASCIIFromFile(&model, &err, &warn, sSceneFile.c_str());
+        tinygltf3::Model model;
+        tinygltf3::ErrorStack errors;
+        tg3_parse_options parseOptions;
+        tg3_parse_options_init(&parseOptions);
+        parseOptions.images_as_is = 1;
+        const std::string scenePath = sSceneFile;
+        const tg3_error_code parseResult = tg3_parse_file(model.get(), errors.get(), scenePath.c_str(),
+                                                          static_cast<std::uint32_t>(scenePath.size()), &parseOptions);
         // The loader's result is a file/library outcome, not an invariant: report the file and the
         // loader's own message rather than aborting on a bare assert (or proceeding empty in Release).
-        if (!ret)
+        if (parseResult != TG3_OK)
         {
-            throw std::runtime_error("GLTFImporter: failed to load '" + sSceneFile + "'" +
-                                     (err.empty() ? std::string() : ": " + err));
+            throw std::runtime_error("GLTFImporter: failed to load '" + sSceneFile +
+                                     "': " + Detail::FormatTg3Errors(*errors.get(), parseResult));
         }
-        m_nSourceHash = ComputeSourceHash(m_sceneFile, model);
+        const tg3_model &gltfModel = *model.get();
+        m_nSourceHash = ComputeSourceHash(m_sceneFile, gltfModel);
 
-        res.resize(model.scenes.size());
-        for (size_t i = 0; i < model.scenes.size(); i++)
+        res.resize(gltfModel.scenes_count);
+        for (size_t i = 0; i < gltfModel.scenes_count; i++)
         {
-            tinygltf::Scene &tinyScene = model.scenes[i];
+            const tg3_scene &tinyScene = gltfModel.scenes[i];
             SceneNode *pSceneRoot = res[i].GetRoot();
-            res[i].SetName(tinyScene.name);
+            res[i].SetName(Detail::Tg3String(tinyScene.name));
             // For each root node in scene
-            for (int nNodeIdx : tinyScene.nodes)
+            for (std::uint32_t n = 0; n < tinyScene.nodes_count; ++n)
             {
-                std::function<void(SceneNode **, const tinygltf::Node &)> ConstructTreeFromGLTF =
-                    [&](SceneNode **ppSceneNode, const tinygltf::Node &gltfNode)
+                const int nNodeIdx = tinyScene.nodes[n];
+                RequireGltf(nNodeIdx >= 0 && static_cast<std::uint32_t>(nNodeIdx) < gltfModel.nodes_count, m_sceneFile,
+                            "scene references a node index outside the model");
+                std::function<void(SceneNode **, const tg3_node &)> ConstructTreeFromGLTF =
+                    [&](SceneNode **ppSceneNode, const tg3_node &gltfNode)
                 {
                     // Copy current node. Owned until it is attached or the recursion succeeds: a
                     // malformed asset throws from ConstructGeometryNode, and with a raw `new` that
                     // exception unwound past the only pointer to the node (found by the sanitizer).
                     std::unique_ptr<SceneNode> pSceneNode;
-                    static const std::string LIGHT_EXT_NAME = "KHR_lights_punctual";
 
                     if (gltfNode.mesh != -1)
                     {
-                        const tinygltf::Mesh mesh = model.meshes[gltfNode.mesh];
+                        RequireGltf(
+                            gltfNode.mesh >= 0 && static_cast<std::uint32_t>(gltfNode.mesh) < gltfModel.meshes_count,
+                            m_sceneFile, "node references a mesh index outside the model");
+                        const tg3_mesh &mesh = gltfModel.meshes[gltfNode.mesh];
                         pSceneNode = std::make_unique<GeometrySceneNode>();
                         CopyGLTFNode(*pSceneNode, gltfNode);
-                        ConstructGeometryNode(static_cast<GeometrySceneNode &>(*pSceneNode), mesh, model,
+                        ConstructGeometryNode(static_cast<GeometrySceneNode &>(*pSceneNode), mesh, gltfModel,
                                               static_cast<std::uint32_t>(gltfNode.mesh));
                     }
-                    else if (gltfNode.extensions.find(LIGHT_EXT_NAME) != gltfNode.extensions.end() &&
-                             gltfNode.extensions.at(LIGHT_EXT_NAME).Has("light"))
+                    else if (gltfNode.light != -1)
                     {
                         // Check gltf Lights
                         // https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_lights_punctual/README.md
-                        int nLightIdx = gltfNode.extensions.at(LIGHT_EXT_NAME).Get("light").Get<int>();
-                        tinygltf::Light light = model.lights[nLightIdx];
+                        RequireGltf(
+                            gltfNode.light >= 0 && static_cast<std::uint32_t>(gltfNode.light) < gltfModel.lights_count,
+                            m_sceneFile, "node references a light index outside the model");
+                        const tg3_light &light = gltfModel.lights[gltfNode.light];
+                        const std::string lightType = Detail::Tg3String(light.type);
 
                         // TODO(#17): map the glTF `range` cutoff (`0` = unbounded) onto the point and
                         // spot lights' attenuation range; both keep LightSceneNode's 1000-unit default.
                         glm::vec3 lightColor(light.color[0], light.color[1], light.color[2]);
-                        if (light.type == "point")
+                        if (lightType == "point")
                         {
                             pSceneNode = std::make_unique<PointLightNode>(lightColor, (float)light.intensity);
                         }
-                        else if (light.type == "spot")
+                        else if (lightType == "spot")
                         {
                             pSceneNode = std::make_unique<SpotLightNode>(lightColor, (float)light.intensity,
-                                                                         (float)light.spot.innerConeAngle,
-                                                                         (float)light.spot.outerConeAngle);
+                                                                         (float)light.spot.inner_cone_angle,
+                                                                         (float)light.spot.outer_cone_angle);
                         }
-                        else if (light.type == "directional")
+                        else if (lightType == "directional")
                         {
                             pSceneNode = std::make_unique<DirectionalLightNode>(lightColor, (float)light.intensity);
                         }
                         else
                         {
-                            ThrowGltf(m_sceneFile, "unsupported light type '" + light.type + "'");
+                            ThrowGltf(m_sceneFile, "unsupported light type '" + lightType + "'");
                         }
 
                         CopyGLTFNode(*pSceneNode, gltfNode);
@@ -180,10 +235,13 @@ std::vector<Scene> GLTFImporter::ImportScene(const std::string &sSceneFile, std:
                     }
 
                     // recursively copy children
-                    for (int nNodeIdx : gltfNode.children)
+                    for (std::uint32_t c = 0; c < gltfNode.children_count; ++c)
                     {
+                        const int childIndex = gltfNode.children[c];
+                        RequireGltf(childIndex >= 0 && static_cast<std::uint32_t>(childIndex) < gltfModel.nodes_count,
+                                    m_sceneFile, "node references a child index outside the model");
                         SceneNode *pChild = nullptr;
-                        const tinygltf::Node &node = model.nodes[nNodeIdx];
+                        const tg3_node &node = gltfModel.nodes[childIndex];
                         ConstructTreeFromGLTF(&(pChild), node);
                         pSceneNode->AppendChild(pChild);
                     }
@@ -191,7 +249,7 @@ std::vector<Scene> GLTFImporter::ImportScene(const std::string &sSceneFile, std:
                 };
 
                 SceneNode *pSceneNode = nullptr;
-                tinygltf::Node gltfRootNode = model.nodes[nNodeIdx];
+                const tg3_node &gltfRootNode = gltfModel.nodes[nNodeIdx];
 
                 ConstructTreeFromGLTF(&(pSceneNode), gltfRootNode);
                 pSceneRoot->AppendChild(pSceneNode);
@@ -210,12 +268,12 @@ std::vector<Scene> GLTFImporter::ImportScene(const std::string &sSceneFile, std:
     return res;
 }
 
-void GLTFImporter::CopyGLTFNode(SceneNode &sceneNode, const tinygltf::Node &gltfNode)
+void GLTFImporter::CopyGLTFNode(SceneNode &sceneNode, const tg3_node &gltfNode)
 {
-    sceneNode.SetName(gltfNode.name);
+    sceneNode.SetName(Detail::Tg3String(gltfNode.name));
 
     // Use matrix if it has transformation matrix
-    if (gltfNode.matrix.size() != 0)
+    if (gltfNode.has_matrix != 0)
     {
         glm::mat4 mMat(1.0);
         for (int i = 0; i < 4; i++)
@@ -230,30 +288,17 @@ void GLTFImporter::CopyGLTFNode(SceneNode &sceneNode, const tinygltf::Node &gltf
     // Oterwise read translation, rotation and scaling to construct the matrix
     else
     {
-        glm::vec3 vT(0.0f);
-        if (gltfNode.translation.size() > 0)
-        {
-            vT.x = (float)gltfNode.translation[0];
-            vT.y = (float)gltfNode.translation[1];
-            vT.z = (float)gltfNode.translation[2];
-        }
+        glm::vec3 vT(static_cast<float>(gltfNode.translation[0]), static_cast<float>(gltfNode.translation[1]),
+                     static_cast<float>(gltfNode.translation[2]));
 
         glm::quat qR(1.0, 0.0, 0.0, 0.0);
-        if (gltfNode.rotation.size() > 0)
-        {
-            qR.x = (float)gltfNode.rotation[0];
-            qR.y = (float)gltfNode.rotation[1];
-            qR.z = (float)gltfNode.rotation[2];
-            qR.w = (float)gltfNode.rotation[3];
-        }
+        qR.x = static_cast<float>(gltfNode.rotation[0]);
+        qR.y = static_cast<float>(gltfNode.rotation[1]);
+        qR.z = static_cast<float>(gltfNode.rotation[2]);
+        qR.w = static_cast<float>(gltfNode.rotation[3]);
 
-        glm::vec3 vS(1.0f);
-        if (gltfNode.scale.size() > 0)
-        {
-            vS.x = (float)gltfNode.scale[0];
-            vS.y = (float)gltfNode.scale[1];
-            vS.z = (float)gltfNode.scale[2];
-        }
+        glm::vec3 vS(static_cast<float>(gltfNode.scale[0]), static_cast<float>(gltfNode.scale[1]),
+                     static_cast<float>(gltfNode.scale[2]));
 
         glm::mat4 mMat(1.0);
         mMat = glm::translate(mMat, vT);
@@ -262,14 +307,14 @@ void GLTFImporter::CopyGLTFNode(SceneNode &sceneNode, const tinygltf::Node &gltf
         mMat = glm::scale(mMat, vS);
         if (!Scene::IsMat4Valid(mMat))
         {
-            ThrowGltf(m_sceneFile, "node '" + gltfNode.name + "' has a non-finite transform");
+            ThrowGltf(m_sceneFile, "node '" + Detail::Tg3String(gltfNode.name) + "' has a non-finite transform");
         }
         sceneNode.SetMatrix(mMat);
     }
 }
 
-void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tinygltf::Mesh &mesh,
-                                         const tinygltf::Model &model, std::uint32_t sourceMeshIndex)
+void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tg3_mesh &mesh, const tg3_model &model,
+                                         std::uint32_t sourceMeshIndex)
 {
     std::vector<std::unique_ptr<Submesh>> vSubmeshes;
     bool bIsMeshEmissive = false;
@@ -278,9 +323,9 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
     glm::vec3 vAABBMin(std::numeric_limits<float>::max());
     glm::vec3 vAABBMax(std::numeric_limits<float>::min());
 
-    for (std::size_t primitiveIndex = 0; primitiveIndex < mesh.primitives.size(); ++primitiveIndex)
+    for (std::size_t primitiveIndex = 0; primitiveIndex < mesh.primitives_count; ++primitiveIndex)
     {
-        const tinygltf::Primitive &primitive = mesh.primitives[primitiveIndex];
+        const tg3_primitive &primitive = mesh.primitives[primitiveIndex];
         std::vector<glm::vec3> vPositions;
         std::vector<glm::vec2> vUV0s;
         std::vector<glm::vec2> vUV1s;
@@ -288,20 +333,22 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
 
         // vPositions
         {
-            const std::string sAttribkey = "POSITION";
-            const auto &accessor = model.accessors.at(primitive.attributes.at(sAttribkey));
-            const auto &bufferView = model.bufferViews[accessor.bufferView];
-            const auto &buffer = model.buffers[bufferView.buffer];
+            const int accessorIndex = Detail::FindTg3Attribute(primitive, "POSITION");
+            RequireGltf(accessorIndex >= 0 && static_cast<std::uint32_t>(accessorIndex) < model.accessors_count,
+                        m_sceneFile, "primitive has no valid POSITION attribute");
+            const tg3_accessor &accessor = model.accessors[static_cast<std::size_t>(accessorIndex)];
+            const tg3_buffer_view &bufferView = model.buffer_views[static_cast<std::size_t>(accessor.buffer_view)];
+            const tg3_buffer &buffer = model.buffers[static_cast<std::size_t>(bufferView.buffer)];
 
             // Checked before the min/max read: a non-VEC3 accessor has fewer than three components,
             // so indexing [0..2] would read past the vector.
-            RequireGltfAccessor(accessor, bufferView, buffer, "POSITION", "VEC3", TINYGLTF_TYPE_VEC3, 12, m_sceneFile);
-            RequireGltf(accessor.minValues.size() >= 3 && accessor.maxValues.size() >= 3, m_sceneFile,
+            RequireGltfAccessor(accessor, bufferView, buffer, "POSITION", "VEC3", TG3_TYPE_VEC3, 12, m_sceneFile);
+            RequireGltf(accessor.min_values_count >= 3 && accessor.max_values_count >= 3, m_sceneFile,
                         "POSITION accessor has no three-component min/max");
 
             // Update min max value for this node
-            auto minValue = accessor.minValues;
-            auto maxValue = accessor.maxValues;
+            const double *minValue = accessor.min_values;
+            const double *maxValue = accessor.max_values;
 
             vAABBMin.x = std::min(vAABBMin.x, (float)minValue[0]);
             vAABBMin.y = std::min(vAABBMin.y, (float)minValue[1]);
@@ -314,39 +361,42 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
             // Hard code the buffer stride
             size_t nByteStride = 12;
 
-            vPositions.resize(accessor.count);
-            memcpy(vPositions.data(), buffer.data.data() + bufferView.byteOffset + accessor.byteOffset,
-                   accessor.count * nByteStride);
+            vPositions.resize(static_cast<std::size_t>(accessor.count));
+            memcpy(vPositions.data(), buffer.data.data + bufferView.byte_offset + accessor.byte_offset,
+                   static_cast<std::size_t>(accessor.count) * nByteStride);
         }
         // vNormals
         {
-            const std::string sAttribkey = "NORMAL";
-            const auto &accessor = model.accessors.at(primitive.attributes.at(sAttribkey));
-            const auto &bufferView = model.bufferViews[accessor.bufferView];
-            const auto &buffer = model.buffers[bufferView.buffer];
+            const int accessorIndex = Detail::FindTg3Attribute(primitive, "NORMAL");
+            RequireGltf(accessorIndex >= 0 && static_cast<std::uint32_t>(accessorIndex) < model.accessors_count,
+                        m_sceneFile, "primitive has no valid NORMAL attribute");
+            const tg3_accessor &accessor = model.accessors[static_cast<std::size_t>(accessorIndex)];
+            const tg3_buffer_view &bufferView = model.buffer_views[static_cast<std::size_t>(accessor.buffer_view)];
+            const tg3_buffer &buffer = model.buffers[static_cast<std::size_t>(bufferView.buffer)];
 
-            RequireGltfAccessor(accessor, bufferView, buffer, "NORMAL", "VEC3", TINYGLTF_TYPE_VEC3, 12, m_sceneFile);
+            RequireGltfAccessor(accessor, bufferView, buffer, "NORMAL", "VEC3", TG3_TYPE_VEC3, 12, m_sceneFile);
             size_t nByteStride = 12;
 
-            vNormals.resize(accessor.count);
-            memcpy(vNormals.data(), buffer.data.data() + bufferView.byteOffset + accessor.byteOffset,
-                   accessor.count * nByteStride);
+            vNormals.resize(static_cast<std::size_t>(accessor.count));
+            memcpy(vNormals.data(), buffer.data.data + bufferView.byte_offset + accessor.byte_offset,
+                   static_cast<std::size_t>(accessor.count) * nByteStride);
         }
         // vUV0s
         {
-            const std::string sAttribkey = "TEXCOORD_0";
-            if (primitive.attributes.find(sAttribkey) != primitive.attributes.end())
+            const int accessorIndex = Detail::FindTg3Attribute(primitive, "TEXCOORD_0");
+            if (accessorIndex >= 0)
             {
-                const auto &accessor = model.accessors.at(primitive.attributes.at(sAttribkey));
-                const auto &bufferView = model.bufferViews[accessor.bufferView];
-                const auto &buffer = model.buffers[bufferView.buffer];
+                RequireGltf(static_cast<std::uint32_t>(accessorIndex) < model.accessors_count, m_sceneFile,
+                            "TEXCOORD_0 accessor index is outside the model");
+                const tg3_accessor &accessor = model.accessors[static_cast<std::size_t>(accessorIndex)];
+                const tg3_buffer_view &bufferView = model.buffer_views[static_cast<std::size_t>(accessor.buffer_view)];
+                const tg3_buffer &buffer = model.buffers[static_cast<std::size_t>(bufferView.buffer)];
 
-                RequireGltfAccessor(accessor, bufferView, buffer, "TEXCOORD_0", "VEC2", TINYGLTF_TYPE_VEC2, 8,
-                                    m_sceneFile);
+                RequireGltfAccessor(accessor, bufferView, buffer, "TEXCOORD_0", "VEC2", TG3_TYPE_VEC2, 8, m_sceneFile);
                 size_t nByteStride = 8;
-                vUV0s.resize(accessor.count);
-                memcpy(vUV0s.data(), buffer.data.data() + bufferView.byteOffset + accessor.byteOffset,
-                       accessor.count * nByteStride);
+                vUV0s.resize(static_cast<std::size_t>(accessor.count));
+                memcpy(vUV0s.data(), buffer.data.data + bufferView.byte_offset + accessor.byte_offset,
+                       static_cast<std::size_t>(accessor.count) * nByteStride);
             }
             else
             {
@@ -356,19 +406,20 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
         }
         // vUV1s
         {
-            const std::string sAttribkey = "TEXCOORD_1";
-            if (primitive.attributes.find(sAttribkey) != primitive.attributes.end())
+            const int accessorIndex = Detail::FindTg3Attribute(primitive, "TEXCOORD_1");
+            if (accessorIndex >= 0)
             {
-                const auto &accessor = model.accessors.at(primitive.attributes.at(sAttribkey));
-                const auto &bufferView = model.bufferViews[accessor.bufferView];
-                const auto &buffer = model.buffers[bufferView.buffer];
+                RequireGltf(static_cast<std::uint32_t>(accessorIndex) < model.accessors_count, m_sceneFile,
+                            "TEXCOORD_1 accessor index is outside the model");
+                const tg3_accessor &accessor = model.accessors[static_cast<std::size_t>(accessorIndex)];
+                const tg3_buffer_view &bufferView = model.buffer_views[static_cast<std::size_t>(accessor.buffer_view)];
+                const tg3_buffer &buffer = model.buffers[static_cast<std::size_t>(bufferView.buffer)];
 
-                RequireGltfAccessor(accessor, bufferView, buffer, "TEXCOORD_1", "VEC2", TINYGLTF_TYPE_VEC2, 8,
-                                    m_sceneFile);
+                RequireGltfAccessor(accessor, bufferView, buffer, "TEXCOORD_1", "VEC2", TG3_TYPE_VEC2, 8, m_sceneFile);
                 size_t nByteStride = 8;
-                vUV1s.resize(accessor.count);
-                memcpy(vUV1s.data(), buffer.data.data() + bufferView.byteOffset + accessor.byteOffset,
-                       accessor.count * nByteStride);
+                vUV1s.resize(static_cast<std::size_t>(accessor.count));
+                memcpy(vUV1s.data(), buffer.data.data + bufferView.byte_offset + accessor.byte_offset,
+                       static_cast<std::size_t>(accessor.count) * nByteStride);
             }
             else
             {
@@ -394,30 +445,32 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
         // Indices
         std::vector<Index> vIndices;
         {
-            const auto &accessor = model.accessors.at(primitive.indices);
-            const auto &bufferView = model.bufferViews[accessor.bufferView];
-            const auto &buffer = model.buffers[bufferView.buffer];
+            RequireGltf(primitive.indices >= 0 && static_cast<std::uint32_t>(primitive.indices) < model.accessors_count,
+                        m_sceneFile, "primitive has no valid index accessor");
+            const tg3_accessor &accessor = model.accessors[static_cast<std::size_t>(primitive.indices)];
+            const tg3_buffer_view &bufferView = model.buffer_views[static_cast<std::size_t>(accessor.buffer_view)];
+            const tg3_buffer &buffer = model.buffers[static_cast<std::size_t>(bufferView.buffer)];
             // Convert indices to unsigned int
-            vIndices.resize(accessor.count);
-            if (accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT)
+            vIndices.resize(static_cast<std::size_t>(accessor.count));
+            if (accessor.component_type == TG3_COMPONENT_TYPE_UNSIGNED_INT)
             {
-                memcpy(vIndices.data(), buffer.data.data() + bufferView.byteOffset + accessor.byteOffset,
-                       accessor.count * sizeof(Index));
+                memcpy(vIndices.data(), buffer.data.data + bufferView.byte_offset + accessor.byte_offset,
+                       static_cast<std::size_t>(accessor.count) * sizeof(Index));
             }
-            else if (accessor.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT)
+            else if (accessor.component_type == TG3_COMPONENT_TYPE_UNSIGNED_SHORT)
             {
                 // Convert short index to index
 
-                unsigned short *pData =
-                    (unsigned short *)(buffer.data.data() + bufferView.byteOffset + accessor.byteOffset);
-                for (size_t i = 0; i < accessor.count; i++)
+                const unsigned short *pData = reinterpret_cast<const unsigned short *>(
+                    buffer.data.data + bufferView.byte_offset + accessor.byte_offset);
+                for (std::size_t i = 0; i < static_cast<std::size_t>(accessor.count); i++)
                 {
                     vIndices[i] = (uint32_t)pData[i];
                 }
             }
             else
             {
-                ThrowGltf(m_sceneFile, "unsupported index component type " + std::to_string(accessor.componentType));
+                ThrowGltf(m_sceneFile, "unsupported index component type " + std::to_string(accessor.component_type));
             }
         }
 
@@ -430,15 +483,19 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
         //  =========Material
         //
         // Use default material if primitive has no material
-        tinygltf::Material gltfMaterial;
-        gltfMaterial.name = "default material";
+        tg3_material defaultMaterial = MakeDefaultMaterial();
+        const tg3_material *gltfMaterialPtr = &defaultMaterial;
         if (primitive.material > -1)
         {
-            gltfMaterial = model.materials.at(primitive.material);
+            RequireGltf(static_cast<std::uint32_t>(primitive.material) < model.materials_count, m_sceneFile,
+                        "primitive references a material index outside the model");
+            gltfMaterialPtr = &model.materials[static_cast<std::size_t>(primitive.material)];
         }
+        const tg3_material &gltfMaterial = *gltfMaterialPtr;
+        const std::string materialName = Detail::Tg3String(gltfMaterial.name);
 
-        bool bIsMaterialInitialized = GetMaterialManager()->HasMaterial(gltfMaterial.name);
-        Material &material = GetMaterialManager()->GetOrCreateMaterial(gltfMaterial.name);
+        bool bIsMaterialInitialized = GetMaterialManager()->HasMaterial(materialName);
+        Material &material = GetMaterialManager()->GetOrCreateMaterial(materialName);
 
         if (!bIsMaterialInitialized)
         {
@@ -452,79 +509,83 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
             // Albedo
             std::string sAlbedoTexPath = "assets/Materials/white5x5.png";
             std::string sAlbedoTexName = "defaultAlbedo";
-            if (gltfMaterial.pbrMetallicRoughness.baseColorTexture.index != -1)
+            if (gltfMaterial.pbr_metallic_roughness.base_color_texture.index != -1)
             {
-                aUVIndices[Material::TEX_ALBEDO] = gltfMaterial.pbrMetallicRoughness.baseColorTexture.texCoord;
-                const tinygltf::Texture &albedoTexture =
-                    model.textures[gltfMaterial.pbrMetallicRoughness.baseColorTexture.index];
-
-                sAlbedoTexPath = (sceneDir / model.images[albedoTexture.source].uri).string();
-                sAlbedoTexName = model.images[albedoTexture.source].uri;
+                aUVIndices[Material::TEX_ALBEDO] =
+                    static_cast<uint32_t>(gltfMaterial.pbr_metallic_roughness.base_color_texture.tex_coord);
+                const auto texture = ResolveTexture(model, gltfMaterial.pbr_metallic_roughness.base_color_texture.index,
+                                                    sceneDir, m_sceneFile, "base color");
+                sAlbedoTexPath = texture.first;
+                sAlbedoTexName = texture.second;
             }
 
             // Metalness
             std::string sMetalnessTexPath = "assets/Materials/white5x5.png";
             std::string sMetalnessTexName = "defaultMetalness";
-            if (gltfMaterial.pbrMetallicRoughness.metallicRoughnessTexture.index != -1)
+            if (gltfMaterial.pbr_metallic_roughness.metallic_roughness_texture.index != -1)
             {
                 aUVIndices[Material::TEX_METALNESS] =
-                    gltfMaterial.pbrMetallicRoughness.metallicRoughnessTexture.texCoord;
-                const tinygltf::Texture &metalnessTextrue =
-                    model.textures[gltfMaterial.pbrMetallicRoughness.metallicRoughnessTexture.index];
-                sMetalnessTexPath = (sceneDir / model.images[metalnessTextrue.source].uri).string();
-
-                sMetalnessTexName = model.images[metalnessTextrue.source].uri;
+                    static_cast<uint32_t>(gltfMaterial.pbr_metallic_roughness.metallic_roughness_texture.tex_coord);
+                const auto texture =
+                    ResolveTexture(model, gltfMaterial.pbr_metallic_roughness.metallic_roughness_texture.index,
+                                   sceneDir, m_sceneFile, "metallic-roughness");
+                sMetalnessTexPath = texture.first;
+                sMetalnessTexName = texture.second;
             }
 
             // Normal
             std::string sNormalTexPath = "assets/Materials/black5x5.png";
             std::string sNormalTexName = "defaultNormal";
-            if (gltfMaterial.normalTexture.index != -1)
+            if (gltfMaterial.normal_texture.index != -1)
             {
-                aUVIndices[Material::TEX_NORMAL] = gltfMaterial.normalTexture.texCoord;
-                const tinygltf::Texture &normalTexture = model.textures[gltfMaterial.normalTexture.index];
-                sNormalTexPath = (sceneDir / model.images[normalTexture.source].uri).string();
-                sNormalTexName = model.images[normalTexture.source].uri;
+                aUVIndices[Material::TEX_NORMAL] = static_cast<uint32_t>(gltfMaterial.normal_texture.tex_coord);
+                const auto texture =
+                    ResolveTexture(model, gltfMaterial.normal_texture.index, sceneDir, m_sceneFile, "normal");
+                sNormalTexPath = texture.first;
+                sNormalTexName = texture.second;
             }
 
             // Roughness
             std::string sRoughnessTexPath = "assets/Materials/white5x5.png";
             std::string sRoughnessTexName = "defaultRoughness";
-            if (gltfMaterial.pbrMetallicRoughness.metallicRoughnessTexture.index != -1)
+            if (gltfMaterial.pbr_metallic_roughness.metallic_roughness_texture.index != -1)
             {
                 aUVIndices[Material::TEX_ROUGHNESS] =
-                    gltfMaterial.pbrMetallicRoughness.metallicRoughnessTexture.texCoord;
-                const tinygltf::Texture &metalnessTextrue =
-                    model.textures[gltfMaterial.pbrMetallicRoughness.metallicRoughnessTexture.index];
-                sRoughnessTexPath = (sceneDir / model.images[metalnessTextrue.source].uri).string();
-                sRoughnessTexName = model.images[metalnessTextrue.source].uri;
+                    static_cast<uint32_t>(gltfMaterial.pbr_metallic_roughness.metallic_roughness_texture.tex_coord);
+                const auto texture =
+                    ResolveTexture(model, gltfMaterial.pbr_metallic_roughness.metallic_roughness_texture.index,
+                                   sceneDir, m_sceneFile, "metallic-roughness");
+                sRoughnessTexPath = texture.first;
+                sRoughnessTexName = texture.second;
             }
 
             // Occulution
             std::string sOcclusionTexPath = "assets/Materials/white5x5.png";
             std::string sOcclusionTexName = "defaultOcclusion";
-            if (gltfMaterial.occlusionTexture.index != -1)
+            if (gltfMaterial.occlusion_texture.index != -1)
             {
-                aUVIndices[Material::TEX_AO] = gltfMaterial.occlusionTexture.texCoord;
-                const tinygltf::Texture &occlusionTexture = model.textures[gltfMaterial.occlusionTexture.index];
-                sOcclusionTexPath = (sceneDir / model.images[occlusionTexture.source].uri).string();
-                sOcclusionTexName = model.images[occlusionTexture.source].uri;
+                aUVIndices[Material::TEX_AO] = static_cast<uint32_t>(gltfMaterial.occlusion_texture.tex_coord);
+                const auto texture =
+                    ResolveTexture(model, gltfMaterial.occlusion_texture.index, sceneDir, m_sceneFile, "occlusion");
+                sOcclusionTexPath = texture.first;
+                sOcclusionTexName = texture.second;
             }
 
             // Emissive
             std::string sEmissiveTexPath = "assets/Materials/white5x5.png";
             std::string sEmissiveTexName = "defaultEmissive";
-            if (gltfMaterial.emissiveTexture.index != -1)
+            if (gltfMaterial.emissive_texture.index != -1)
             {
-                aUVIndices[Material::TEX_EMISSIVE] = gltfMaterial.emissiveTexture.texCoord;
-                const tinygltf::Texture &emissiveTexture = model.textures[gltfMaterial.emissiveTexture.index];
-                sEmissiveTexPath = (sceneDir / model.images[emissiveTexture.source].uri).string();
-                sEmissiveTexName = model.images[emissiveTexture.source].uri;
+                aUVIndices[Material::TEX_EMISSIVE] = static_cast<uint32_t>(gltfMaterial.emissive_texture.tex_coord);
+                const auto texture =
+                    ResolveTexture(model, gltfMaterial.emissive_texture.index, sceneDir, m_sceneFile, "emissive");
+                sEmissiveTexPath = texture.first;
+                sEmissiveTexName = texture.second;
             }
 
-            const glm::vec3 vEmissiveFactors((float)gltfMaterial.emissiveFactor[0],
-                                             (float)gltfMaterial.emissiveFactor[1],
-                                             (float)gltfMaterial.emissiveFactor[2]);
+            const glm::vec3 vEmissiveFactors((float)gltfMaterial.emissive_factor[0],
+                                             (float)gltfMaterial.emissive_factor[1],
+                                             (float)gltfMaterial.emissive_factor[2]);
 
             bIsMeshEmissive = (vEmissiveFactors != glm::vec3(0.0f));
 
@@ -547,20 +608,20 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
 
             // PBR factors
             PBRMaterial pbrMaterial = {
-                glm::vec4((float)gltfMaterial.pbrMetallicRoughness.baseColorFactor[0],
-                          (float)gltfMaterial.pbrMetallicRoughness.baseColorFactor[1],
-                          (float)gltfMaterial.pbrMetallicRoughness.baseColorFactor[2],
-                          (float)gltfMaterial.pbrMetallicRoughness.baseColorFactor[3]),  // Base Color
-                (float)gltfMaterial.pbrMetallicRoughness.roughnessFactor,                // Roughness
-                (float)gltfMaterial.pbrMetallicRoughness.metallicFactor,                 // Metallic
-                {aUVIndices[0], aUVIndices[1],                                           // UVs
+                glm::vec4((float)gltfMaterial.pbr_metallic_roughness.base_color_factor[0],
+                          (float)gltfMaterial.pbr_metallic_roughness.base_color_factor[1],
+                          (float)gltfMaterial.pbr_metallic_roughness.base_color_factor[2],
+                          (float)gltfMaterial.pbr_metallic_roughness.base_color_factor[3]),  // Base Color
+                (float)gltfMaterial.pbr_metallic_roughness.roughness_factor,                 // Roughness
+                (float)gltfMaterial.pbr_metallic_roughness.metallic_factor,                  // Metallic
+                {aUVIndices[0], aUVIndices[1],                                               // UVs
                  aUVIndices[2], aUVIndices[3], aUVIndices[4], aUVIndices[5]},
                 {vEmissiveFactors.x, vEmissiveFactors.y, vEmissiveFactors.z},
                 {0, 0, 0, 0, 0, 0}};
 
             if (m_options.loadTextures)
             {
-                material.SetMaterialParameterFactors(pbrMaterial, gltfMaterial.name)
+                material.SetMaterialParameterFactors(pbrMaterial, materialName)
                     .LoadTexture(Material::TEX_ALBEDO, sAlbedoTexPath, sAlbedoTexName, m_options.maxTextureSize)
                     .LoadTexture(Material::TEX_NORMAL, sNormalTexPath, sNormalTexName, m_options.maxTextureSize)
                     .LoadTexture(Material::TEX_METALNESS, sMetalnessTexPath, sMetalnessTexName,
@@ -573,7 +634,7 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
             else
             {
                 // Keep factors and the transparency classification; textures stay at their default ids.
-                material.SetMaterialParameterFactors(pbrMaterial, gltfMaterial.name);
+                material.SetMaterialParameterFactors(pbrMaterial, materialName);
             }
 
             // `pbrMaterial` is fully initialised by the braced initialiser above, so this only needs to
@@ -581,13 +642,13 @@ void GLTFImporter::ConstructGeometryNode(GeometrySceneNode &geomNode, const tiny
             // to sit here was a self-copy - a no-op that warned `-Wrestrict` in every configuration (#121).
             material.FillPbrTextureIndices(pbrMaterial.textureIds);
 
-            if (gltfMaterial.alphaMode != "OPAQUE")
+            const std::string alphaMode = Detail::Tg3String(gltfMaterial.alpha_mode);
+            if (alphaMode != "OPAQUE")
             {
-                RequireGltf(gltfMaterial.alphaMode == "BLEND", m_sceneFile,
-                            "unsupported alpha mode '" + gltfMaterial.alphaMode + "'");
+                RequireGltf(alphaMode == "BLEND", m_sceneFile, "unsupported alpha mode '" + alphaMode + "'");
                 material.SetTransparent();
             }
-            if (gltfMaterial.doubleSided)
+            if (gltfMaterial.double_sided != 0)
             {
                 // The heap G-buffer pipeline currently uses CullMode::NONE, so every material is
                 // already drawn double-sided; there is nothing to switch in this pass. The offline

@@ -19,9 +19,11 @@ cmake --build build
 
 Pass `-DMUYO_SOURCE_DIR=<path>` to build against a Muyo worktree instead of the submodule.
 
-The app and the tests need the Vulkan SDK on the environment, because this repository now owns the
-shader build: `glslangValidator` and `slangc` come from its `Bin` directory, and the SDK also supplies
-the validation layer and loader.
+The app and the tests need a recent Vulkan SDK on the environment (source `<sdk>/setup-env.sh`),
+because this repository now owns the shader build: `glslangValidator` and `slangc` come from its
+`Bin` directory, and the SDK also supplies the validation layer and loader. The current Muyo
+descriptor-heap path needs headers from a modern SDK (1.4.363 or newer worked here); older system
+headers lack `VK_EXT_descriptor_heap` and `VK_KHR_maintenance10` definitions.
 
 On a Linux machine without Wayland development packages the GLFW configure needs the X11 path:
 
@@ -31,12 +33,11 @@ cmake -S . -B build -DGLFW_BUILD_WAYLAND=OFF
 
 The X11 backend needs `libxrandr-dev`, `libxinerama-dev`, `libxcursor-dev` and `libxi-dev`.
 
-**Do not run `git submodule update --remote`.** `thirdparty/tinygltf` and
-`thirdparty/tinyobjloader` are pinned deliberately: tinygltf's `release` branch is now v3, which
-renames the API and would break `SceneImporter`, and tinyobjloader's newer `fast_float` does not
-compile at C++20 on MSVC. The migrations are tracked as
-[#1](https://github.com/v3c70r/muyo-renderer/issues/1) and
-[#21](https://github.com/v3c70r/muyo-renderer/issues/21).
+The submodules track their configured upstream branches. The renderer targets the current mainlines
+of the two loaders: tinygltf v3's C API (`tiny_gltf_v3.h`/`tiny_gltf_v3.c`) and tinyobjloader's C11
+loader (`tiny_obj_c.h`/`tiny_obj_c.c`); their former C++ headers are no longer used. The API
+migrations tracked as [#1](https://github.com/v3c70r/muyo-renderer/issues/1) and
+[#21](https://github.com/v3c70r/muyo-renderer/issues/21) are therefore complete.
 
 ## Host-owned device
 

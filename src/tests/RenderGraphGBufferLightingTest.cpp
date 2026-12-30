@@ -99,6 +99,7 @@ std::vector<Rgba> ReadColor(const IGraphImage* pImage, VkImageLayout currentLayo
             region.imageExtent = {kExtent, kExtent, 1};
             vkCmdCopyImageToBuffer(cmdBuf, pImage->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer(),
                                    1, &region);
+            RestoreImageLayoutAfterReadback(cmdBuf, pImage->getImage(), VK_IMAGE_ASPECT_COLOR_BIT, currentLayout);
         });
 
     const auto* pPixels = static_cast<const uint16_t*>(readback.Map());
@@ -139,6 +140,8 @@ std::vector<float> ReadDepth(const IGraphImage* pImage)
             region.imageExtent = {kExtent, kExtent, 1};
             vkCmdCopyImageToBuffer(cmdBuf, pImage->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer(),
                                    1, &region);
+            RestoreImageLayoutAfterReadback(cmdBuf, pImage->getImage(), VK_IMAGE_ASPECT_DEPTH_BIT,
+                                            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         });
 
     const auto* pDepth = static_cast<const float*>(readback.Map());

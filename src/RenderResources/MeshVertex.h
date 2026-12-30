@@ -26,7 +26,7 @@ struct Vertex
     /// @return The graph-declared binding for this vertex shape.
     static VkVertexInputBindingDescription getBindingDescription()
     {
-        return RenderGraph::ToVertexLayout(RenderGraph::VertexType::GENERIC).binding;
+        return RenderGraph::ToVertexLayout(RenderGraph::VertexType::GENERIC).bindings.at(0);
     }
 
     /// @return The graph-declared attributes for this vertex shape.
@@ -45,7 +45,7 @@ struct UIVertex
     /// @return The graph-declared binding for the UI vertex shape.
     static VkVertexInputBindingDescription getBindingDescription()
     {
-        return RenderGraph::ToVertexLayout(RenderGraph::VertexType::UI).binding;
+        return RenderGraph::ToVertexLayout(RenderGraph::VertexType::UI).bindings.at(0);
     }
     /// @return The graph-declared attributes for the UI vertex shape.
     static std::vector<VkVertexInputAttributeDescription> getAttributeDescriptions()

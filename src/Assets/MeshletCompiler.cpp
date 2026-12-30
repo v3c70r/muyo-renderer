@@ -1,7 +1,7 @@
 #include "MeshletCompiler.h"
 
 #include <meshoptimizer.h>
-#include <tiny_gltf.h>
+#include <tiny_gltf_v3.h>
 
 #include <algorithm>
 #include <array>
@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "AssetHash.h"
+#include "TinygltfV3Compat.h"
 
 namespace Muyo::Assets
 {
@@ -54,12 +55,6 @@ std::vector<std::uint8_t> ReadSourceBytes(const std::filesystem::path &source)
     return bytes;
 }
 
-bool IgnoreImage(tinygltf::Image *, const int, std::string *, std::string *, const int, const int,
-                 const unsigned char *, const int, void *)
-{
-    return true;
-}
-
 std::string Context(std::size_t meshIndex, std::size_t primitiveIndex)
 {
     return "mesh " + std::to_string(meshIndex) + " primitive " + std::to_string(primitiveIndex);
@@ -69,13 +64,13 @@ std::size_t TypeComponentCount(int type)
 {
     switch (type)
     {
-        case TINYGLTF_TYPE_SCALAR:
+        case TG3_TYPE_SCALAR:
             return 1;
-        case TINYGLTF_TYPE_VEC2:
+        case TG3_TYPE_VEC2:
             return 2;
-        case TINYGLTF_TYPE_VEC3:
+        case TG3_TYPE_VEC3:
             return 3;
-        case TINYGLTF_TYPE_VEC4:
+        case TG3_TYPE_VEC4:
             return 4;
         default:
             return 0;
@@ -86,14 +81,14 @@ std::size_t ComponentByteSize(int componentType)
 {
     switch (componentType)
     {
-        case TINYGLTF_COMPONENT_TYPE_BYTE:
-        case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE:
+        case TG3_COMPONENT_TYPE_BYTE:
+        case TG3_COMPONENT_TYPE_UNSIGNED_BYTE:
             return 1;
-        case TINYGLTF_COMPONENT_TYPE_SHORT:
-        case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT:
+        case TG3_COMPONENT_TYPE_SHORT:
+        case TG3_COMPONENT_TYPE_UNSIGNED_SHORT:
             return 2;
-        case TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT:
-        case TINYGLTF_COMPONENT_TYPE_FLOAT:
+        case TG3_COMPONENT_TYPE_UNSIGNED_INT:
+        case TG3_COMPONENT_TYPE_FLOAT:
             return 4;
         default:
             return 0;
@@ -111,18 +106,18 @@ struct AccessorView
     bool normalized = false;
 };
 
-AccessorView OpenAccessor(const tinygltf::Model &model, int accessorIndex, const std::string &label)
+AccessorView OpenAccessor(const tg3_model &model, int accessorIndex, const std::string &label)
 {
-    if (accessorIndex < 0 || static_cast<std::size_t>(accessorIndex) >= model.accessors.size())
+    if (accessorIndex < 0 || static_cast<std::uint32_t>(accessorIndex) >= model.accessors_count)
     {
         throw std::runtime_error(label + " attribute accessor index is out of range");
     }
-    const tinygltf::Accessor &accessor = model.accessors[static_cast<std::size_t>(accessorIndex)];
-    if (accessor.sparse.isSparse)
+    const tg3_accessor &accessor = model.accessors[static_cast<std::size_t>(accessorIndex)];
+    if (accessor.sparse.is_sparse != 0)
     {
         throw std::runtime_error(label + " uses a sparse accessor, which the mesh package does not support");
     }
-    if (accessor.bufferView < 0 || static_cast<std::size_t>(accessor.bufferView) >= model.bufferViews.size())
+    if (accessor.buffer_view < 0 || static_cast<std::uint32_t>(accessor.buffer_view) >= model.buffer_views_count)
     {
         throw std::runtime_error(label + " has no bufferView");
     }
@@ -131,28 +126,28 @@ AccessorView OpenAccessor(const tinygltf::Model &model, int accessorIndex, const
     {
         throw std::runtime_error(label + " has an unsupported accessor type");
     }
-    const std::size_t componentBytes = ComponentByteSize(accessor.componentType);
+    const std::size_t componentBytes = ComponentByteSize(accessor.component_type);
     if (componentBytes == 0)
     {
         throw std::runtime_error(label + " has an unsupported component type");
     }
-    const tinygltf::BufferView &view = model.bufferViews[static_cast<std::size_t>(accessor.bufferView)];
-    if (view.buffer < 0 || static_cast<std::size_t>(view.buffer) >= model.buffers.size())
+    const tg3_buffer_view &view = model.buffer_views[static_cast<std::size_t>(accessor.buffer_view)];
+    if (view.buffer < 0 || static_cast<std::uint32_t>(view.buffer) >= model.buffers_count)
     {
         throw std::runtime_error(label + " bufferView has no valid buffer");
     }
-    const tinygltf::Buffer &buffer = model.buffers[static_cast<std::size_t>(view.buffer)];
-    if (view.byteOffset > buffer.data.size() || view.byteLength > buffer.data.size() - view.byteOffset)
+    const tg3_buffer &buffer = model.buffers[static_cast<std::size_t>(view.buffer)];
+    if (view.byte_offset > buffer.data.count || view.byte_length > buffer.data.count - view.byte_offset)
     {
         throw std::runtime_error(label + " bufferView lies outside its buffer");
     }
-    if (accessor.byteOffset > view.byteLength)
+    if (accessor.byte_offset > view.byte_length)
     {
         throw std::runtime_error(label + " accessor lies outside its bufferView");
     }
 
     const std::size_t elementSize = components * componentBytes;
-    std::size_t stride = view.byteStride == 0 ? elementSize : view.byteStride;
+    std::size_t stride = view.byte_stride == 0 ? elementSize : view.byte_stride;
     if (stride < elementSize)
     {
         throw std::runtime_error(label + " bufferView byteStride is smaller than an element");
@@ -162,7 +157,7 @@ AccessorView OpenAccessor(const tinygltf::Model &model, int accessorIndex, const
         throw std::runtime_error(label + " bufferView byteStride is not aligned to its component size");
     }
 
-    std::uint64_t accessorEnd = accessor.byteOffset;
+    std::uint64_t accessorEnd = accessor.byte_offset;
     if (accessor.count > 1)
     {
         if (stride > (std::numeric_limits<std::uint64_t>::max() - elementSize) / (accessor.count - 1))
@@ -175,27 +170,27 @@ AccessorView OpenAccessor(const tinygltf::Model &model, int accessorIndex, const
     {
         accessorEnd += elementSize;
     }
-    if (accessorEnd > view.byteLength)
+    if (accessorEnd > view.byte_length)
     {
         throw std::runtime_error(label + " accessor range is larger than its bufferView");
     }
 
     AccessorView result;
-    result.first = buffer.data.data() + view.byteOffset + accessor.byteOffset;
+    result.first = buffer.data.data + view.byte_offset + accessor.byte_offset;
     result.stride = stride;
-    result.count = accessor.count;
+    result.count = static_cast<std::size_t>(accessor.count);
     result.components = components;
-    result.componentType = accessor.componentType;
+    result.componentType = accessor.component_type;
     result.type = accessor.type;
-    result.normalized = accessor.normalized;
+    result.normalized = accessor.normalized != 0;
     return result;
 }
 
-std::vector<std::array<float, 4>> ReadFloatAccessor(const tinygltf::Model &model, int accessorIndex, int expectedType,
+std::vector<std::array<float, 4>> ReadFloatAccessor(const tg3_model &model, int accessorIndex, int expectedType,
                                                     std::size_t expectedComponents, const std::string &label)
 {
     const AccessorView view = OpenAccessor(model, accessorIndex, label);
-    if (view.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT)
+    if (view.componentType != TG3_COMPONENT_TYPE_FLOAT)
     {
         throw std::runtime_error(label + " must be FLOAT");
     }
@@ -213,17 +208,16 @@ std::vector<std::array<float, 4>> ReadFloatAccessor(const tinygltf::Model &model
     return values;
 }
 
-std::vector<std::array<float, 4>> ReadColorAccessor(const tinygltf::Model &model, int accessorIndex,
-                                                    const std::string &label)
+std::vector<std::array<float, 4>> ReadColorAccessor(const tg3_model &model, int accessorIndex, const std::string &label)
 {
     const AccessorView view = OpenAccessor(model, accessorIndex, label);
-    if (view.type != TINYGLTF_TYPE_VEC3 && view.type != TINYGLTF_TYPE_VEC4)
+    if (view.type != TG3_TYPE_VEC3 && view.type != TG3_TYPE_VEC4)
     {
         throw std::runtime_error(label + " must be VEC3 or VEC4");
     }
-    const bool integer = view.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE ||
-                         view.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT;
-    if (view.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT && !integer)
+    const bool integer = view.componentType == TG3_COMPONENT_TYPE_UNSIGNED_BYTE ||
+                         view.componentType == TG3_COMPONENT_TYPE_UNSIGNED_SHORT;
+    if (view.componentType != TG3_COMPONENT_TYPE_FLOAT && !integer)
     {
         throw std::runtime_error(label + " must be FLOAT or normalized unsigned integer");
     }
@@ -231,8 +225,7 @@ std::vector<std::array<float, 4>> ReadColorAccessor(const tinygltf::Model &model
     {
         throw std::runtime_error(label + " integer data must be normalized");
     }
-    const float integerScale =
-        view.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE ? 1.0F / 255.0F : 1.0F / 65535.0F;
+    const float integerScale = view.componentType == TG3_COMPONENT_TYPE_UNSIGNED_BYTE ? 1.0F / 255.0F : 1.0F / 65535.0F;
     std::vector<std::array<float, 4>> values(view.count);
     for (std::size_t i = 0; i < view.count; ++i)
     {
@@ -240,13 +233,13 @@ std::vector<std::array<float, 4>> ReadColorAccessor(const tinygltf::Model &model
         std::array<float, 4> value{1.0F, 1.0F, 1.0F, 1.0F};
         for (std::size_t c = 0; c < view.components; ++c)
         {
-            if (view.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT)
+            if (view.componentType == TG3_COMPONENT_TYPE_FLOAT)
             {
                 float component = 0.0F;
                 std::memcpy(&component, element + c * sizeof(float), sizeof(float));
                 value[c] = component;
             }
-            else if (view.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE)
+            else if (view.componentType == TG3_COMPONENT_TYPE_UNSIGNED_BYTE)
             {
                 value[c] = static_cast<float>(element[c]) * integerScale;
             }
@@ -262,16 +255,16 @@ std::vector<std::array<float, 4>> ReadColorAccessor(const tinygltf::Model &model
     return values;
 }
 
-std::vector<std::uint32_t> ReadIndexAccessor(const tinygltf::Model &model, int accessorIndex, const std::string &label)
+std::vector<std::uint32_t> ReadIndexAccessor(const tg3_model &model, int accessorIndex, const std::string &label)
 {
     const AccessorView view = OpenAccessor(model, accessorIndex, label);
-    if (view.type != TINYGLTF_TYPE_SCALAR || view.components != 1)
+    if (view.type != TG3_TYPE_SCALAR || view.components != 1)
     {
         throw std::runtime_error(label + " accessor must be SCALAR");
     }
-    if (view.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE &&
-        view.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT &&
-        view.componentType != TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT)
+    if (view.componentType != TG3_COMPONENT_TYPE_UNSIGNED_BYTE &&
+        view.componentType != TG3_COMPONENT_TYPE_UNSIGNED_SHORT &&
+        view.componentType != TG3_COMPONENT_TYPE_UNSIGNED_INT)
     {
         throw std::runtime_error(label + " must be an unsigned integer");
     }
@@ -279,11 +272,11 @@ std::vector<std::uint32_t> ReadIndexAccessor(const tinygltf::Model &model, int a
     for (std::size_t i = 0; i < view.count; ++i)
     {
         const std::uint8_t *element = view.first + i * view.stride;
-        if (view.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE)
+        if (view.componentType == TG3_COMPONENT_TYPE_UNSIGNED_BYTE)
         {
             indices[i] = element[0];
         }
-        else if (view.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT)
+        else if (view.componentType == TG3_COMPONENT_TYPE_UNSIGNED_SHORT)
         {
             std::uint16_t value = 0;
             std::memcpy(&value, element, sizeof(value));
@@ -299,29 +292,30 @@ std::vector<std::uint32_t> ReadIndexAccessor(const tinygltf::Model &model, int a
     return indices;
 }
 
-std::uint32_t MaterialFlags(const tinygltf::Model &model, int materialIndex, const std::string &context)
+std::uint32_t MaterialFlags(const tg3_model &model, int materialIndex, const std::string &context)
 {
     if (materialIndex < 0)
     {
         return 0;
     }
-    if (static_cast<std::size_t>(materialIndex) >= model.materials.size())
+    if (static_cast<std::uint32_t>(materialIndex) >= model.materials_count)
     {
         throw std::runtime_error(context + " material index is out of range");
     }
-    const tinygltf::Material &material = model.materials[static_cast<std::size_t>(materialIndex)];
-    std::uint32_t flags = material.doubleSided ? ToBits(MeshFlag::DoubleSided) : 0;
-    if (material.alphaMode == "MASK")
+    const tg3_material &material = model.materials[static_cast<std::size_t>(materialIndex)];
+    std::uint32_t flags = material.double_sided != 0 ? ToBits(MeshFlag::DoubleSided) : 0;
+    if (tg3_str_equals_cstr(material.alpha_mode, "MASK"))
     {
         flags |= ToBits(MeshFlag::AlphaMask);
     }
-    else if (material.alphaMode == "BLEND")
+    else if (tg3_str_equals_cstr(material.alpha_mode, "BLEND"))
     {
         flags |= ToBits(MeshFlag::AlphaBlend);
     }
-    else if (!material.alphaMode.empty() && material.alphaMode != "OPAQUE")
+    else if (material.alpha_mode.len != 0 && !tg3_str_equals_cstr(material.alpha_mode, "OPAQUE"))
     {
-        throw std::runtime_error(context + " has unsupported alphaMode '" + material.alphaMode + "'");
+        throw std::runtime_error(context + " has unsupported alphaMode '" +
+                                 Muyo::Detail::Tg3String(material.alpha_mode) + "'");
     }
     return flags;
 }
@@ -417,26 +411,26 @@ void AppendTrianglePartition(const MeshletBuildOptions &options, std::size_t mes
     (void)meshletStart;
 }
 
-void AddPrimitive(const std::filesystem::path &source, const tinygltf::Model &model, std::size_t gltfMeshIndex,
+void AddPrimitive(const std::filesystem::path &source, const tg3_model &model, std::size_t gltfMeshIndex,
                   std::size_t primitiveIndex, const MeshletBuildOptions &options, MeshPackage &package)
 {
-    const tinygltf::Primitive &primitive = model.meshes[gltfMeshIndex].primitives[primitiveIndex];
+    const tg3_primitive &primitive = model.meshes[gltfMeshIndex].primitives[primitiveIndex];
     const std::string context = Context(gltfMeshIndex, primitiveIndex);
-    if (!primitive.targets.empty())
+    if (primitive.targets_count != 0)
     {
         ThrowCompile(source, context + " uses morph targets, which the mesh package does not support");
     }
-    if (primitive.mode != -1 && primitive.mode != TINYGLTF_MODE_TRIANGLES)
+    if (primitive.mode != -1 && primitive.mode != TG3_MODE_TRIANGLES)
     {
         ThrowCompile(source, context + " is not a triangle-list primitive");
     }
-    const auto positionIt = primitive.attributes.find("POSITION");
-    if (positionIt == primitive.attributes.end())
+    const int positionAccessor = Muyo::Detail::FindTg3Attribute(primitive, "POSITION");
+    if (positionAccessor < 0)
     {
         ThrowCompile(source, context + " has no POSITION attribute");
     }
-    const auto normalIt = primitive.attributes.find("NORMAL");
-    if (normalIt == primitive.attributes.end())
+    const int normalAccessor = Muyo::Detail::FindTg3Attribute(primitive, "NORMAL");
+    if (normalAccessor < 0)
     {
         ThrowCompile(source, context + " has no NORMAL attribute");
     }
@@ -449,27 +443,27 @@ void AddPrimitive(const std::filesystem::path &source, const tinygltf::Model &mo
     std::vector<std::array<float, 4>> uv1;
     try
     {
-        positions = ReadFloatAccessor(model, positionIt->second, TINYGLTF_TYPE_VEC3, 3, context + " POSITION");
-        normals = ReadFloatAccessor(model, normalIt->second, TINYGLTF_TYPE_VEC3, 3, context + " NORMAL");
-        const auto tangentIt = primitive.attributes.find("TANGENT");
-        if (tangentIt != primitive.attributes.end())
+        positions = ReadFloatAccessor(model, positionAccessor, TG3_TYPE_VEC3, 3, context + " POSITION");
+        normals = ReadFloatAccessor(model, normalAccessor, TG3_TYPE_VEC3, 3, context + " NORMAL");
+        const int tangentAccessor = Muyo::Detail::FindTg3Attribute(primitive, "TANGENT");
+        if (tangentAccessor >= 0)
         {
-            tangents = ReadFloatAccessor(model, tangentIt->second, TINYGLTF_TYPE_VEC4, 4, context + " TANGENT");
+            tangents = ReadFloatAccessor(model, tangentAccessor, TG3_TYPE_VEC4, 4, context + " TANGENT");
         }
-        const auto colorIt = primitive.attributes.find("COLOR_0");
-        if (colorIt != primitive.attributes.end())
+        const int colorAccessor = Muyo::Detail::FindTg3Attribute(primitive, "COLOR_0");
+        if (colorAccessor >= 0)
         {
-            colors = ReadColorAccessor(model, colorIt->second, context + " COLOR_0");
+            colors = ReadColorAccessor(model, colorAccessor, context + " COLOR_0");
         }
-        const auto uv0It = primitive.attributes.find("TEXCOORD_0");
-        if (uv0It != primitive.attributes.end())
+        const int uv0Accessor = Muyo::Detail::FindTg3Attribute(primitive, "TEXCOORD_0");
+        if (uv0Accessor >= 0)
         {
-            uv0 = ReadFloatAccessor(model, uv0It->second, TINYGLTF_TYPE_VEC2, 2, context + " TEXCOORD_0");
+            uv0 = ReadFloatAccessor(model, uv0Accessor, TG3_TYPE_VEC2, 2, context + " TEXCOORD_0");
         }
-        const auto uv1It = primitive.attributes.find("TEXCOORD_1");
-        if (uv1It != primitive.attributes.end())
+        const int uv1Accessor = Muyo::Detail::FindTg3Attribute(primitive, "TEXCOORD_1");
+        if (uv1Accessor >= 0)
         {
-            uv1 = ReadFloatAccessor(model, uv1It->second, TINYGLTF_TYPE_VEC2, 2, context + " TEXCOORD_1");
+            uv1 = ReadFloatAccessor(model, uv1Accessor, TG3_TYPE_VEC2, 2, context + " TEXCOORD_1");
         }
     }
     catch (const std::exception &error)
@@ -590,14 +584,15 @@ void AddPrimitive(const std::filesystem::path &source, const tinygltf::Model &mo
     package.meshes.push_back(mesh);
 }
 
-std::uint64_t SourceHash(std::span<const std::uint8_t> fileBytes, const tinygltf::Model &model)
+std::uint64_t SourceHash(std::span<const std::uint8_t> fileBytes, const tg3_model &model)
 {
     std::uint64_t hash = Detail::HashBytes(Detail::kFnv1aOffset, fileBytes);
-    for (const tinygltf::Buffer &buffer : model.buffers)
+    for (std::uint32_t i = 0; i < model.buffers_count; ++i)
     {
-        if (!buffer.data.empty())
+        const tg3_buffer &buffer = model.buffers[i];
+        if (buffer.data.count != 0 && buffer.data.data != nullptr)
         {
-            hash = Detail::HashBytes(hash, buffer.data.data(), buffer.data.size());
+            hash = Detail::HashBytes(hash, buffer.data.data, static_cast<std::size_t>(buffer.data.count));
         }
     }
     return hash;
@@ -621,30 +616,20 @@ MeshPackage CompileGltfToMeshPackage(const std::filesystem::path &source, const 
     }
 
     const std::vector<std::uint8_t> sourceBytes = ReadSourceBytes(source);
-    tinygltf::Model model;
-    tinygltf::TinyGLTF loader;
-    loader.SetImageLoader(IgnoreImage, nullptr);
-    std::string error;
-    std::string warning;
-    bool loaded = false;
-    const bool glb = sourceBytes.size() >= 4 && sourceBytes[0] == 'g' && sourceBytes[1] == 'l' &&
-                     sourceBytes[2] == 'T' && sourceBytes[3] == 'F';
-    if (glb)
+    tinygltf3::Model model;
+    tinygltf3::ErrorStack errors;
+    tg3_parse_options parseOptions;
+    tg3_parse_options_init(&parseOptions);
+    parseOptions.images_as_is = 1;
+    const std::string baseDir = source.parent_path().string();
+    const tg3_error_code parseResult =
+        tg3_parse_auto(model.get(), errors.get(), sourceBytes.data(), static_cast<std::uint64_t>(sourceBytes.size()),
+                       baseDir.data(), static_cast<std::uint32_t>(baseDir.size()), &parseOptions);
+    if (parseResult != TG3_OK)
     {
-        loaded = loader.LoadBinaryFromFile(&model, &error, &warning, source.string());
+        ThrowCompile(source, "glTF load failed: " + Muyo::Detail::FormatTg3Errors(*errors.get(), parseResult));
     }
-    else
-    {
-        loaded = loader.LoadASCIIFromFile(&model, &error, &warning, source.string());
-    }
-    if (!loaded)
-    {
-        ThrowCompile(source, "glTF load failed" + (error.empty() ? std::string() : ": " + error));
-    }
-    if (model.materials.size() > std::numeric_limits<std::uint32_t>::max())
-    {
-        ThrowCompile(source, "material count overflows 32 bits");
-    }
+    const tg3_model &gltfModel = *model.get();
 
     MeshPackage package;
     package.header.meshletMaxVertices = options.maxVertices;
@@ -653,15 +638,15 @@ MeshPackage CompileGltfToMeshPackage(const std::filesystem::path &source, const 
     package.header.builderFlags =
         (options.mode == MeshletBuildMode::Spatial ? kMeshPackageBuilderModeSpatial : kMeshPackageBuilderModeFlexible) |
         (options.optimizeLevel << kMeshPackageBuilderOptimizeShift);
-    package.header.materialCount = static_cast<std::uint32_t>(model.materials.size());
-    package.header.sourceHash = SourceHash(sourceBytes, model);
+    package.header.materialCount = gltfModel.materials_count;
+    package.header.sourceHash = SourceHash(sourceBytes, gltfModel);
 
-    for (std::size_t meshIndex = 0; meshIndex < model.meshes.size(); ++meshIndex)
+    for (std::size_t meshIndex = 0; meshIndex < gltfModel.meshes_count; ++meshIndex)
     {
-        for (std::size_t primitiveIndex = 0; primitiveIndex < model.meshes[meshIndex].primitives.size();
+        for (std::size_t primitiveIndex = 0; primitiveIndex < gltfModel.meshes[meshIndex].primitives_count;
              ++primitiveIndex)
         {
-            AddPrimitive(source, model, meshIndex, primitiveIndex, options, package);
+            AddPrimitive(source, gltfModel, meshIndex, primitiveIndex, options, package);
         }
     }
     if (package.meshes.empty())
