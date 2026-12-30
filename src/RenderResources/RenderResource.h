@@ -92,6 +92,8 @@ public:
     uint32_t GetImageMipCount() const override { return m_imageInfo.mipLevels; }
     /// @return The created array layer count.
     uint32_t GetImageLayerCount() const override { return m_imageInfo.arrayLayers; }
+    /// @return The sample count the image was created with (Muyo's MSAA resolve path asks for it).
+    VkSampleCountFlagBits GetImageSampleCount() const override { return m_imageInfo.samples; }
 
 protected:
     void CreateImageInternal(const VmaMemoryUsage& memoryUsage)

@@ -7,12 +7,9 @@
 
 #include "Scene.h"
 
-namespace tinygltf
-{
-class Node;
-struct Mesh;
-class Model;
-}  // namespace tinygltf
+struct tg3_mesh;
+struct tg3_model;
+struct tg3_node;
 
 namespace Muyo
 {
@@ -55,9 +52,8 @@ public:
     std::vector<Scene> ImportScene(const std::string& sSceneFile, std::uint32_t sourceFileIndex = 0) override;
 
 private:
-    void CopyGLTFNode(SceneNode& sceneNode, const tinygltf::Node& gltfNode);
-    void CopyGLTFNodeIterative(SceneNode&, const tinygltf::Node& gltfNode, const std::vector<tinygltf::Node>& vNodes);
-    void ConstructGeometryNode(GeometrySceneNode& geomNode, const tinygltf::Mesh& mesh, const tinygltf::Model& model,
+    void CopyGLTFNode(SceneNode& sceneNode, const tg3_node& gltfNode);
+    void ConstructGeometryNode(GeometrySceneNode& geomNode, const tg3_mesh& mesh, const tg3_model& model,
                                std::uint32_t sourceMeshIndex);
 
 private:

@@ -81,6 +81,8 @@ TEST_CASE("GLTFImporter: a non-VEC3 POSITION accessor throws, naming the attribu
 
 TEST_CASE("GLTFImporter: a POSITION buffer shorter than the accessor range throws", "[SceneImporter]")
 {
+    // v3 validates accessor byte ranges during parsing, so the loader rejects this fixture before the
+    // importer's own RequireGltfAccessor check; the error now names the accessor range.
     const auto path = WriteTempGltf("muyo_short_position.gltf", R"({
       "asset": {"version": "2.0"},
       "scene": 0,
@@ -95,7 +97,7 @@ TEST_CASE("GLTFImporter: a POSITION buffer shorter than the accessor range throw
     const std::string message = ImportError(path);
     std::filesystem::remove(path);
     INFO(message);
-    CHECK(message.find("POSITION buffer is shorter than the accessor range") != std::string::npos);
+    CHECK(message.find("accessor byte range [0,24) exceeds bufferView length 12") != std::string::npos);
 }
 
 }  // namespace Muyo

@@ -135,6 +135,24 @@ when such a change lands, and the renderer's own changes.
 
 ### Changed
 
+- **Submodules moved to their latest configured upstream revisions, with the tinygltf v3 and
+  tinyobjloader C11 migrations** (#1, #21). `ImGuizmo` (`5b473bc`), `Muyo` (`277064a`), `imgui`
+  (`b8287e7`), `meshoptimizer` (`f2b5da2`), `stb` (`2186693`), `tinygltf` (`04c616e`, v3.1.0-69) and
+  `tinyobjloader` (`bafe587`) now point at the latest commits on their configured remote branches;
+  `glfw`, `glm` and `imnodes` were already there, and nested submodules stay at the revisions their
+  parent repositories pin.
+  - **Muyo:** the renderer implements `IGraphImage::GetImageSampleCount()` on `ImageResource` and
+    follows `VertexInputLayout::binding` becoming `bindings`; the latest Muyo also needs a modern
+    Vulkan SDK (1.4.363 verified), because its descriptor-heap and maintenance-10 code uses
+    definitions missing from older system headers.
+  - **tinygltf v3:** the C++ v2 implementation is replaced by the C API in `tiny_gltf_v3.{c,h}`,
+    compiled as C11 with `TINYGLTF3_ENABLE_FS` so external buffers resolve through the default
+    filesystem callbacks. `SceneImporter` and `MeshletCompiler` now consume `tg3_model` POD arrays,
+    node light indices, linear attribute lookup and `tg3_error_stack` messages; images remain
+    metadata-only because the renderer decodes texture pixels itself. `tinygltf_impl.cpp` is deleted,
+    and the short-buffer importer test now asserts v3's earlier accessor-range parse error.
+  - **tinyobjloader:** the build compiles the C11 `tiny_obj_c.c` + `tobj_tess.c` sources instead of the
+    removed C++ `tiny_obj_loader.cc`; the importer's unused legacy header include is gone.
 - **Muyo moved from `d636ee7` to `5c32a7f` (11 commits): runtime RT tiers, root-data acceleration
   structures and mesh-shader pipelines.** The range lands Muyo M1 (#397), M2 timings (#197), M3 reduced
   (#407), M4 (#398), M5 (#399), M6 phase-3 minimum (#400), M9 (#401), M12a/M12b (#404) and G1 (#406).
