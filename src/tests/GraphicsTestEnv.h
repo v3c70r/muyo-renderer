@@ -24,6 +24,31 @@
 
 namespace Muyo
 {
+/// Restores a graph-owned image from TRANSFER_SRC_OPTIMAL after an out-of-graph readback.
+///
+/// Muyo's cross-execution state preserves the layout the graph left an image in. An immediate
+/// readback that leaves a graph-owned image in TRANSFER_SRC_OPTIMAL would make the next execution
+/// of the same builder submit its draws against the wrong layout; putting the caller-stated layout
+/// back keeps the readback layout-neutral. The destination is ALL_COMMANDS because the next graph
+/// use is not known here.
+inline void RestoreImageLayoutAfterReadback(VkCommandBuffer cmdBuf, VkImage image, VkImageAspectFlags aspect,
+                                            VkImageLayout layout)
+{
+    VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barrier.newLayout = layout;
+    barrier.image = image;
+    barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+    VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(cmdBuf, &dependency);
+}
+
 // RAII graphics environment
 class GraphicsTestEnv
 {

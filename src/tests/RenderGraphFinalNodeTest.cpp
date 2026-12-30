@@ -63,6 +63,8 @@ std::array<std::array<uint8_t, 4>, 2> ReadLeftAndRightPixels(const IGraphImage* 
             region.imageExtent = {extent.width, extent.height, 1};
             vkCmdCopyImageToBuffer(cmdBuf, pTarget->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer(),
                                    1, &region);
+            RestoreImageLayoutAfterReadback(cmdBuf, pTarget->getImage(), VK_IMAGE_ASPECT_COLOR_BIT,
+                                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         });
 
     const auto* pPixels = static_cast<const uint8_t*>(readback.Map());

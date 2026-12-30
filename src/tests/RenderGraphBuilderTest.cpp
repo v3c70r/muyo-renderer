@@ -393,6 +393,8 @@ static uint32_t CountNonBlackPixels(const IGraphImage* pTarget)
             region.imageExtent = {extent.width, extent.height, 1};
             vkCmdCopyImageToBuffer(cmdBuf, pTarget->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer(),
                                    1, &region);
+            RestoreImageLayoutAfterReadback(cmdBuf, pTarget->getImage(), VK_IMAGE_ASPECT_COLOR_BIT,
+                                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         });
 
     void* pData = readback.Map();
@@ -464,6 +466,8 @@ static uint32_t CountPixelsMatching(const IGraphImage* pTarget, const glm::vec3&
             region.imageExtent = {extent.width, extent.height, 1};
             vkCmdCopyImageToBuffer(cmdBuf, pTarget->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer(),
                                    1, &region);
+            RestoreImageLayoutAfterReadback(cmdBuf, pTarget->getImage(), VK_IMAGE_ASPECT_COLOR_BIT,
+                                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         });
 
     const uint16_t* pPixels = static_cast<const uint16_t*>(readback.Map());
@@ -4009,6 +4013,7 @@ static std::vector<glm::vec4> ReadTargetFloats(const IGraphImage* pTarget, VkIma
             region.imageExtent = {extent.width, extent.height, 1};
             vkCmdCopyImageToBuffer(cmdBuf, pTarget->getImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer(),
                                    1, &region);
+            RestoreImageLayoutAfterReadback(cmdBuf, pTarget->getImage(), VK_IMAGE_ASPECT_COLOR_BIT, oldLayout);
         });
 
     const float* pPixels = static_cast<const float*>(readback.Map());

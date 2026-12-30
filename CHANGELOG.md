@@ -214,6 +214,13 @@ when such a change lands, and the renderer's own changes.
 
 ### Fixed
 
+- **Graph-owned image readbacks left the image in `TRANSFER_SRC_OPTIMAL`** (found in #55 review on a
+  dedicated-compute-family device). Muyo M11 preserves the layout the graph left an image in across
+  executions, so an out-of-graph readback between two `Execute()` calls made the next execution
+  assume `COLOR_ATTACHMENT_OPTIMAL` while the image was still `TRANSFER_SRC_OPTIMAL`
+  (`VUID-vkCmdDraw-None-09600` in `executing the same builder twice`). All immediate test readback
+  helpers now transition the image back to the caller-stated layout after the copy, covering the
+  builder, GBuffer/lighting, FINAL, ray-tracing and meshlet-visibility readbacks.
 - **Windows Debug crash: `ParseMeshPackage` wrote past `meshletTriangles`** (found while fixing the
   Windows build; no issue number yet). `meshopt_decodeMeshlet` documents its triangle destination as
   `align(triangleCount * 3, 4)` bytes and writes its tail in 32-bit units; the parser allocated exactly
